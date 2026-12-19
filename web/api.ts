@@ -513,7 +513,9 @@ export type StackPickReply = { ok: true; card: StackCard; stack?: StackSnapshot 
 export type StackUndoReply = { ok: true; kind: 'silent' | 'reopened' | 'ask'; card?: StackCard; stack?: StackSnapshot };
 export type StackFlushReply = { ok: true; flushed: number; stack?: StackSnapshot };
 export type StackCloseReply = { ok: true; already?: boolean; reopened?: boolean; stack?: StackSnapshot };
-export type StackAskReply = { ok: true; question?: CardQuestion; stack?: StackSnapshot };
+/** `decided`: the server read the text as a decision or instructions (not a question) and decided the card with it
+ *  (Skip with the text as its note), so the client goes on like after a pick. */
+export type StackAskReply = { ok: true; question?: CardQuestion; decided?: true; card?: StackCard; stack?: StackSnapshot };
 
 async function call<T>(method: string, url: string, body?: unknown, timeoutMs?: number, key?: string): Promise<T> {
   if (method !== 'GET' && viewOnly) throw new Error(VIEW_ONLY);
@@ -691,7 +693,7 @@ async function upload(file: File): Promise<Upload> {
   if (viewOnly) throw new Error(VIEW_ONLY);
   const res = await fetch(`/api/upload?name=${encodeURIComponent(file.name || 'pasted.png')}`, { method: 'POST', headers: { 'x-taskdesk': '1' }, body: file });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((data as { error?: string }).error ?? `HTTP ${res.status}`);
+  if (!res.ok) throw new ApiError(res.status, data?.error ?? `HTTP ${res.status}`);
   return data as Upload;
 }
 
@@ -1379,6 +1381,16 @@ const rawApi = {
   kitConnectors: () => call<{ connectors: KitConnector[] }>('GET', '/api/connectors/list'),
   kitSearch: (q: string) => call<{ results: KitSearchHit[] }>('GET', `/api/connectors/search?q=${encodeURIComponent(q)}`),
   kitAdd: (input: string, name?: string) => call<{ ok: boolean; output: string; connectors: KitConnector[] }>('POST', '/api/connectors/add', { input, ...(name ? { name } : {}) }),
+  /** The one connector catalog (docs/connectors-catalog.md): `url` from connectorBrowse.ts `catalogUrl`. */
+  connectorCatalog: (url: string) => call<import('./connectorBrowse.ts').CatalogAnswer>('GET', url),
+  /** The brief of the task that connects one service (server/connectprompt.ts); `id` is the catalog's id. */
+  connectPrompt: (id: string, failed?: string) =>
+    call<{ prompt: string }>('GET', `/api/connectors/prompt?id=${encodeURIComponent(id)}${failed ? `&failed=${encodeURIComponent(failed.slice(0, 500))}` : ''}`),
+  /** Connect a catalog entry or a pasted address without an agent (POST /api/connectors/connect); a 400 (ApiError) names
+   *  what is missing in its `data.missing`. */
+  connectConnector: (body: Record<string, unknown>) => call<ConnectAnswer>('POST', '/api/connectors/connect', body),
+  /** Where a sign-in of this connector comes back to: the redirect address an OAuth app of the person's own names. */
+  loginRedirect: (name: string) => call<{ redirect: string }>('GET', `/api/logins/redirect?name=${encodeURIComponent(name)}`),
   kitRemove: (name: string) => call<{ ok: boolean; connectors: KitConnector[] }>('POST', '/api/connectors/remove', { name }),
   kitLogin: (name: string, redirect?: string) => call<{ url: string; expiresAt?: string; loopback?: boolean }>('POST', '/api/connectors/login', { name, ...(redirect ? { redirect } : {}) }),
   keys: () => call<KitKeys>('GET', '/api/connectors/keys'),
@@ -1469,7 +1481,11 @@ export type KitConnector = {
   renews?: boolean;
   refreshedAt?: string;
 };
-export type KitSearchHit = { id: string; trust: string; how: string; title: string; description: string };
+/** POST /api/connectors/connect: added; `signin` with the sign-in's start (a link, a device sign-in, the kit's command, or why it could not start). */
+export type ConnectAnswer = { name: string; next: 'done' | 'signin'; url?: string; loopback?: boolean; device?: 'microsoft' | 'github'; command?: string; error?: string };
+/** `taskdesk search`'s hit (server/kit.ts `parseSearch`): where it comes from (dreamshift, team, github, registry) and
+ *  how it signs in (setup, local, key, login). */
+export type KitSearchHit = { id: string; source: string; how: string; title: string; description: string };
 export type KitKeys = { backend: string; names: string[] };
 export type LoginState = 'ok' | 'error' | 'expired' | 'needs-login';
 export type LoginConnector = { name: string; kind: string; state: LoginState; error?: string; errorAt?: string; expiresAt?: string; refreshedAt?: string; canLogin: boolean; group?: LoginGroup; keys?: string[]; email?: string; maxAgeDays?: number; provider?: string; /** "Sign in again on the server" goes with a code (a Microsoft account) */ codeLogin?: boolean; level?: ConnectorLevel; levels?: ConnectorLevel[]; /** why a level is not offered (no device for “Asks you”) */ levelWhy?: string; /** its sign-in is sealed to your devices (server/connseal.ts) */ sealed?: boolean; /** back to “Fills at once” waits for your approval on a device */ unsealing?: boolean };

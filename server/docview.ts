@@ -18,6 +18,7 @@ import { isUtf8 } from 'node:buffer';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { decodeWindows1252 } from '../web/csvtext.ts';
 import { child, find, findAll, kids, parseXml, rels, Zip, type XmlNode } from './officezip.ts';
 import { chartSvg, readChart } from './pptxchart.ts';
 
@@ -462,7 +463,19 @@ function sectionText(section: string): string | null {
 export function formatNumber(v: number, code: string | undefined, date1904 = false): string {
   const general = () => (Number.isInteger(v) ? String(v) : String(Number(v.toPrecision(11))));
   if (!code || /^general$/i.test(code) || code === '@') return general();
-  const sec = code.split(';');
+  const sec: string[] = [];
+  let start = 0;
+  let quoted = false;
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i];
+    if (ch === '"') quoted = !quoted;
+    else if (!quoted && (ch === '\\' || ch === '_' || ch === '*')) i++;
+    else if (!quoted && ch === ';') {
+      sec.push(code.slice(start, i));
+      start = i + 1;
+    }
+  }
+  sec.push(code.slice(start));
   // The section goes by how many there are, an empty one too: it shows nothing, so `0;-0;;@` (Microsoft's way to hide
   // zero values) hides a zero and `0;` a negative number.
   const pick = v < 0 && sec.length > 1 ? sec[1] : v === 0 && sec.length > 2 ? sec[2] : sec[0]!;
@@ -1133,10 +1146,12 @@ export async function documentPage(kind: string, name: string, buf: Buffer, shim
       // each). Decided once for the whole file; the preview never writes it back.
       const encoding = buf[0] === 0xff && buf[1] === 0xfe ? 'utf-16le'
         : buf[0] === 0xfe && buf[1] === 0xff ? 'utf-16be' : isUtf8(buf) ? 'utf-8' : 'windows-1252';
-      const decoder = new TextDecoder(encoding, { ignoreBOM: true }); // guessSep and delimitedPage already strip the mark.
+      // guessSep and delimitedPage already strip the mark.
+      const decoder = encoding === 'windows-1252' ? null : new TextDecoder(encoding, { ignoreBOM: true });
+      const decode = (bytes: Uint8Array) => decoder ? decoder.decode(bytes) : decodeWindows1252(bytes);
       const sample = buf.subarray(0, 4096);
-      const sep = kind === 'tsv' ? '\t' : guessSep(decoder.decode(sample), sample.length < buf.length);
-      html = delimitedPage(name, decoder.decode(buf), sep, shim);
+      const sep = kind === 'tsv' ? '\t' : guessSep(decode(sample), sample.length < buf.length);
+      html = delimitedPage(name, decode(buf), sep, shim);
     } else html = legacyPage(name, shim);
   } catch (e) {
     html = failedPage(name, (e as Error).message || String(e), shim);

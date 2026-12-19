@@ -382,8 +382,6 @@
   "Next card": "Tarjeta siguiente",
   "Questions on this card": "Preguntas sobre esta tarjeta",
   "The agent answers…": "El agente responde…",
-  "Your question on this option. Empty asks for an explanation": "Tu pregunta sobre esta opción. Vacío pide una explicación",
-  "Your question on this next step. Empty asks for an explanation": "Tu pregunta sobre este siguiente paso. Vacío pide una explicación",
   "Ask about this option": "Preguntar sobre esta opción",
   "Ask about this next step": "Preguntar sobre este siguiente paso",
   "Asked about {card}. It comes back with the answer.": "Pregunta enviada sobre {card}. Volverá con la respuesta.",
@@ -754,6 +752,13 @@
   "Card {n} of {of}": "Tarjeta {n} de {of}",
   "Sends in {s} s": "Se envía en {s} s",
   "Question on the stack · {title}": "Pregunta sobre la pila · {title}",
+  "Question on next step {n} · {label}": "Pregunta sobre el paso {n} · {label}",
+  "Start {n} steps": "Iniciar {n} pasos",
+  "Start 1 step": "Iniciar 1 paso",
+  "Start step 1": "Iniciar el paso 1",
+  "Starts the ticked steps": "Inicia los pasos marcados",
+  "Starts the first, recommended step": "Inicia el primer paso, el recomendado",
+  "Type it in the reply box; ticked steps take it along as their note": "Escríbelo en el cuadro de respuesta; los pasos marcados lo llevan como nota",
   "Question on option {n} · {label}": "Pregunta sobre la opción {n} · {label}",
   "Question or instructions · {card}": "Pregunta o instrucciones · {card}",
   "The agent’s reply will appear on the card.": "La respuesta del agente aparecerá en la tarjeta.",
@@ -789,5 +794,8 @@
   "Field {n} of {of} · {label}": "Campo {n} de {of} · {label}",
   "Field {n} of {of}": "Campo {n} de {of}",
   "Type it in the reply box": "Escríbelo en el campo de texto",
-  "Form": "Formulario"
+  "Form": "Formulario",
+  "1 to-do open": "1 tarea pendiente",
+  "{n} to-dos open": "{n} tareas pendientes",
+  "Show card": "Mostrar tarjeta"
 }

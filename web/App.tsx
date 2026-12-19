@@ -1,7 +1,7 @@
 import { PHONE_QUERY, useMedia } from "./useMedia.ts";
 import { applyWebBrand, brandState, parseBrandOverride, readLocalBrand, writeLocalBrand, type Brand, type BrandOverride } from "./brand.ts";
 import { BrandReveal } from "./BrandReveal.tsx";
-import { BrandMark, BrandWordmark } from "./Logo.tsx";
+import { DrawerHead, FrameNav, SideBrand, SideNewChat, SideViews } from "./SideChrome.tsx";
 import { BotDetails, BotTopBento, type BentoViewKind } from "./BotDetails.tsx";
 import type { AskGoal } from "./BotGoal.tsx";
 import { expression } from "./botface.ts";
@@ -66,6 +66,7 @@ import { BotFace, followBotPointer, startBotRowHover, stopBotPointer, stopBotRow
 import { ago, duration, folderName } from "./md.tsx";
 import { agoText, dayMonth } from "./ago.ts";
 import { ServerSecurity } from "./ServerSecurity.tsx";
+import { StartAtSignIn } from "./StartAtSignIn.tsx";
 import { splitIssueKey } from "./issuekey.ts";
 import { cronText, nextRunText, Panel, schedTitle } from "./Panel.tsx";
 import { Connectors } from "./Connectors.tsx";
@@ -128,7 +129,7 @@ import { Toast, type ToastState } from "./Toast.tsx";
 import { ClipToast } from "./ClipToast.tsx";
 import { CLIP_EVENT } from "./clipboard.ts";
 import { UpdatePanel } from "./UpdateProgress.tsx";
-import { AppsBox, appsToShow } from "./AppsBox.tsx";
+import { AppsBox, appsToShow, type AppRow } from "./AppsBox.tsx";
 import { FEATURES, featureOfSection, featureOn, passwordsEntry, type Feature, type FeatureSettings } from "./features.ts";
 import { WhatsAppPage, waStateText } from "./WhatsApp.tsx";
 import { MessengerPage } from "./Messenger.tsx";
@@ -141,7 +142,7 @@ import { LiveAccesses, endLive, useLiveAccesses } from "./LiveAccess.tsx";
 import { liveLine, liveName } from "./liveaccess.ts";
 import { clock as approvalClock } from "./approval.ts";
 import { SETUP_ITEMS_EVENT, progress, setupBoxShown, showSetup } from "./setupItems.ts";
-import { connectPrompt, type CatalogEntry } from "./connectorCatalog.ts";
+import type { BriefEntry } from "./connectorBrowse.ts";
 import { NEW_TODO, TODOS_EVENT, YourTodos } from "./Todos.tsx";
 import { DONE_WINDOWS, GROUPINGS, ORDER_FIELDS, TODOS_DISPLAY, TODOS_GROUP, TODOS_ORDER, TODOS_WHO, WHO } from "./issues.ts";
 import { FolderPick, SideSort } from "./SideSort.tsx";
@@ -171,6 +172,7 @@ import { builderPrompt } from "./botdir.ts";
 import { emptyNav, visit as navVisit, step as navStep, canBack as navCanBack, canForward as navCanForward, type NavStack } from "./navstack.ts";
 import { parseRoute, routeHash, sameRoute, settingsSection, type Route } from "./route.ts";
 import { catalogEntries, hitWhere, searchSettings, settingsRows } from "./settingssearch.ts";
+import { useCatalogPage } from "./catalogstore.ts";
 import { PRIVACY_URL, webSettingsSections } from "./settingstree.ts";
 import { BrowserNotify, WebPushKinds, WebPushRow, LinkWhere, NameField, ProfilePictureField, Settings, SetAdvanced, SetGroup, SetRow, SetSwitch, SetTitle, SubpageRow, type SettingsId, type SettingsSection } from "./Settings.tsx";
 import { closePageForTerm, reopenPageForTerm } from "./termsettings.ts";
@@ -435,6 +437,8 @@ export function App() {
     return TABS.some((t) => t.id === v) ? (v as View) : "input";
   });
   const [palette, setPalette] = useState(false);
+  // ⌘K finds the catalog's services as settings rows ("linear"), read once the palette opens (catalogstore.ts).
+  const catalogServices = useCatalogPage(palette).entries;
   const [settingJump, setSettingJump] = useState<{ find: string; at: number } | null>(null);
   const [remind, setRemind] = useState(false);
   const [account, setAccount] = useState<AccountInfo | null>(null);
@@ -654,7 +658,7 @@ export function App() {
   useEffect(() => saveWaiting(waiting), [waiting]);
   // A start whose answer got lost but that did start shows in the list: its draft waits no more (#2973).
   useEffect(() => setWaiting((list) => notStarted(list, (id) => serverTasks.some((t) => t.id === id))), [serverTasks]);
-  // Starts not through yet (their project and schedule): a reload now puts the draft back under New task, not under a task that
+  // Starts still sending or recovering (their project and schedule): a reload now puts the draft back under New task, not under a task that
   // may never exist (keepDraft, #2976).
   const starting = useRef(new Map<string, PendingStart>());
   const takeDraft = useCallback((draft: Draft) => {
@@ -2076,13 +2080,17 @@ export function App() {
       setSelected(t.id);
       noteSent();
       starting.current.set(t.id, { project, folder, files, repeat });
+      const reopen = () => {
+        setSelected((s) => (s === t.id ? null : s));
+        setCreating(true);
+      };
       // `id`: the start may have gone through (its answer got lost): Start again sends the same id (#2973).
       // With its uploaded files (#2970): the text's "[image #n]" keeps its file.
       const bringBack = async (error?: string, pickedFolder?: string, id?: string) => {
         const back = text ? await (files?.settled ?? Promise.resolve([])).catch(() => []) : [];
         if (text) setWaiting((list) => [...list, { text, project: project ?? null, folder: pickedFolder, ...(back.length ? { files: back } : {}), ...(repeat ? { repeat } : {}), error, ...(id ? { id } : {}) }]);
         else if (error) flash(error); // Voice only: there are no words to recover.
-        setCreating(true);
+        reopen();
       };
       // Z: the agent stops, the task goes, and its text comes back into New task (Tim, 07.12.2026).
       let made: Promise<unknown> = Promise.resolve();
@@ -2096,16 +2104,14 @@ export function App() {
         if (text.trim()) await bringBack();
       });
       made = sendNow(t.id, text, "continue", undefined, () => addNow(t, create), voice);
-      made.then(
-        () => starting.current.delete(t.id),
-        async (e: Error) => {
-          starting.current.delete(t.id);
+      void made
+        .catch(async (e: Error) => {
           // Failed: the task goes, the draft comes back in the composer with the error (no "Not sent" bubble left behind).
           if (e instanceof KeptUnsent) {
             forgetUnsent(t.id);
             if (voice) {
               setNewVoiceOutbox((l) => [...l, { task: t, text, create, voice, project, projectId, folder, files }]);
-              setCreating(true);
+              reopen();
               return;
             }
             return bringBack(e.message, folder, t.id);
@@ -2118,8 +2124,8 @@ export function App() {
             return;
           }
           return bringBack(e.message, folder);
-        },
-      );
+        })
+        .finally(() => starting.current.delete(t.id));
       return made;
     },
     [sendNow, addNow, forgetUnsent, flash],
@@ -3318,6 +3324,7 @@ export function App() {
   useEffect(() => {
     if (!loaded || !selected || inboxThread || fullLoaded.current.has(selected) || pendingTasks.has(selected)) return;
     const have = tasksAll.find((t) => t.id === selected);
+    if (!have && starting.current.has(selected)) return;
     if (have && "commands" in have) return;
     fullLoaded.current.add(selected);
     api
@@ -3516,7 +3523,9 @@ export function App() {
   };
   // The setup task shows the setup checklist in the details panel's column (SetupRail), whether or not details are on.
   const setupTaskOpen = !!task && !!setupList?.setupTask && task.id === setupList.setupTask;
-  const appRows = appsToShow(setupList, !!(window as Window & { dreamshiftApp?: unknown }).dreamshiftApp);
+  // By value: the setup list comes anew with each update, the apps box (memo) keeps its rows while they are the same.
+  const appRowsKey = appsToShow(setupList, !!(window as Window & { dreamshiftApp?: unknown }).dreamshiftApp).join(" ");
+  const appRows = useMemo(() => (appRowsKey ? (appRowsKey.split(" ") as AppRow[]) : []), [appRowsKey]);
   const setupShown = setupBoxShown({ open: showSetup(setupList) ? progress(setupList?.items ?? []).open : 0, apps: appRows.length, closed: appsClosed, onboardedAt, forced: setupForced });
   // The sidebar entry opens the setup chat itself (its checklist is on the right there); without one (or archived)
   // it starts it again. ⇧S and ⌘K do the same.
@@ -3750,6 +3759,7 @@ export function App() {
     : list, [folderSort, sidebarRows, list]);
   // Right-hand columns of the rows line up even when some project groups are collapsed.
   const anyTimerRow = visibleRows.some((t) => !!(t.busy && t.turnStartedAt && !t.placeWait));
+  const selectedStarting = !!selected && starting.current.has(selected);
 
   useEffect(() => {
     if (!loaded) return; // keep the saved selection until the tasks are there
@@ -3758,10 +3768,12 @@ export function App() {
       lastIndex.current = i;
       return;
     }
+    // Keep the selection through start recovery, and leave the restored composer without a selected chat.
+    if (selectedStarting || (creating && !selected)) return;
     if (selected && tasksAll.some((t) => t.id === selected)) return;
     const next = visibleRows[Math.min(lastIndex.current, visibleRows.length - 1)];
     setSelected(next?.id ?? null);
-  }, [visibleRows, selected, rowSel, tasksAll, loaded]);
+  }, [visibleRows, selected, rowSel, tasksAll, loaded, selectedStarting, creating]);
 
   // Keep the selected row in view: after a reload (it may be far down the list) and when j/k or the arrow keys
   // move the selection past the visible part of the list (in the main list or an open bottom drawer).
@@ -4553,7 +4565,7 @@ export function App() {
       if (!steps.length) return;
       const allNew = steps.every((x) => x.kind === "new");
       const nNew = steps.filter((x) => x.kind === "new").length;
-      decided(task, allNew ? tr("{n} new chats started", { n: nNew }) : tr("Sent"), false);
+      decided(task, !allNew ? tr("Sent") : nNew === 1 ? tr("New chat started") : tr("{n} new chats started", { n: nNew }), false);
       await mutate(task.id, allNew ? {} : patches.reply("continue"), () => api.nextMany(task.id, indices, note)).catch((e) => {
         keepDraft(task.id, note);
         flash((e as Error).message);
@@ -5761,6 +5773,24 @@ export function App() {
         keys: "⇧ M",
         hint: accessNeeds.connectors ? tr(accessNeeds.connectors === 1 ? "{n} needs you" : "{n} need you", { n: accessNeeds.connectors }) : mp ? undefined : tr("Per folder"),
         run: () => setConnectors(true),
+      },
+      {
+        id: "connector-search",
+        label: tr("Connect a service…"),
+        group: "Dreamshift",
+        keys: "⇧ M, /",
+        hint: tr("Search the whole catalog: Dreamshift's setups, your team's and the MCP registries"),
+        // Opens Connectors and puts the focus into the catalog's search once it is there.
+        run: () => {
+          setConnectors(true);
+          let tries = 0;
+          const focus = () => {
+            const f = document.querySelector<HTMLInputElement>(".cc-search input");
+            if (f) f.focus();
+            else if (++tries < 30) setTimeout(focus, 100);
+          };
+          setTimeout(focus, 0);
+        },
       },
       {
         id: "connector-github",
@@ -7227,9 +7257,11 @@ export function App() {
   );
   // A task that connects one service for the person (a key, an own OAuth app, an account, a failed sign-in, or every
   // Connect on a computer on its own); it opens at once.
-  const connectByAgent = (e: CatalogEntry, failed?: string) => {
+  // The brief is the server's (server/connectprompt.ts), the same as the phone apps'.
+  const connectByAgent = (e: BriefEntry, failed?: string) => {
     return api
-      .create({ prompt: connectPrompt(e, { shared: mp, failed }), cwd: "~", model: "" })
+      .connectPrompt(e.id, failed)
+      .then(({ prompt }) => api.create({ prompt, cwd: "~", model: "" }))
       .then((t) => {
         leaveForTask();
         setTasks((l) => (l.some((x) => x.id === t.id) ? l : [t, ...l]));
@@ -7246,7 +7278,7 @@ export function App() {
           server={server && !mp}
           onGithub={mp ? undefined : () => setSettings("connector-github")}
           onGithubSignIn={githubSignIn}
-          onConnect={mp ? undefined : (e) => connectByAgent(e)}
+          onConnect={mp ? undefined : (e, failed) => connectByAgent(e, failed)}
           onTerminal={(id, label) => {
             // The page closes for the terminal's sheet (it would cover it), like `startTermFromSettings` does;
             // this one is a terminal that already exists, so there is nothing to bring back.
@@ -7577,6 +7609,7 @@ export function App() {
               </SetRow>
               {featureSwitch("developer")}
               <SetSwitch label={tr("Agents may use the clipboard")} tip={tr("An agent puts text you will paste (a command, a draft, an address) into the clipboard of the device you use: at once in the desktop app and the phone app, with a Copy button (⌥⇧C) in a browser; never passwords or codes; all your devices")} on={clipboardOn} onChange={toggleClipboard} />
+              <StartAtSignIn />
             </SetGroup>
             <SetGroup title={tr("Sidebar")} note={tr("These switches control which rows can appear in the sidebar on this device.")}>
               {SIDEBAR_GROUP_ROWS.map((row) => (
@@ -8335,7 +8368,7 @@ export function App() {
       ] as Omit<LauncherItem, "label" | "icon">[]).map((it) => ({ ...it, label: tr(TOOL_LOOK[it.id].label), icon: TOOL_LOOK[it.id].icon }));
   const searchCtx = { server, mp, electron: inElectron };
   // ⌘K finds settings rows too (web/settingssearch.ts): typed only, below the commands.
-  const settingRows = settingsRows(settingsSections, searchCtx, catalogEntries(mp));
+  const settingRows = settingsRows(settingsSections, searchCtx, catalogEntries(mp, catalogServices));
   const settingCommands = (q: string): PaletteCommand[] =>
     searchSettings(q, settingRows, 8).map((h) => ({ id: `setting:${h.key}`, label: h.isSection ? `${h.label} settings` : h.label, group: "Settings", hint: h.isSection ? "" : hitWhere(h) }));
   // ⌘K finds a task by its pull request: a PR number, "repo#123" or the PR's link (web/prs.ts, Task.prs).
@@ -8524,6 +8557,51 @@ export function App() {
       on={rowOn}
     />
   );
+  // The chrome's handlers (web/SideChrome.tsx, the sidebar's sort, to-dos, setup and account rows, the window's
+  // buttons): one stable object that always calls the newest closure, so the memo chrome keeps its props when only the
+  // task list changed (.claude/rules/desktop-smooth.md, "App chrome").
+  const chromeOn = useStableHandlers({
+    home: goHome,
+    newChat: () => setCreating(true),
+    sideMode: setSideMode,
+    saveSidebar,
+    botSort: (x: Sidebar) => setBotSort(x.sort),
+    toggleSide,
+    back: () => navGo(-1),
+    forward: () => navGo(1),
+    language: changeLanguage,
+    settings: () => openSettingsFull("general"),
+    models: () => setAccounts(true),
+    shortcuts: () => openSettingsFull("keybindings"),
+    tour: () => setTour(true),
+    report: () => void openReport({ task: task?.id ?? null }),
+    signOut: () => servers.add(),
+    setupOpen: openSetupTask,
+    pair: () => setPairOpen(true),
+    install: installMacApp,
+    appsClose: () => {
+      setAppsClosed(true);
+      setSetupForced(false);
+      record(tr("Hid “Set up Dreamshift”"), () => {
+        setAppsClosed(false);
+        setSetupForced(true);
+        return api.saveSettings({ appsBoxClosed: false });
+      });
+      void api.saveSettings({ appsBoxClosed: true }).catch(() => {});
+    },
+    todosPage: showTodos,
+    newBotFolder: (name: string) => addBotFolder("", name),
+    closeBotFolder: () => setNewBotFolderAt(null),
+    recording: openRecordingBox,
+    toggleDrawer,
+    todoOpen: todoProps.onOpen,
+    todoTick: todoProps.onTick,
+    todoError: todoProps.onError,
+  });
+  const botSortSide = useMemo(() => ({ ...sidebarSort, sort: botSort }), [sidebarSort, botSort]);
+  // The sidebar's to-dos row: only the chats with to-dos (the same objects while they do not change).
+  const todoTasks = useSharedList(todoProps.tasks);
+  const todoSideProps = { tasks: todoTasks, onOpen: chromeOn.todoOpen, onTick: chromeOn.todoTick, onError: chromeOn.todoError };
   return (
     <TaskActions.Provider value={taskActions}>
     <div
@@ -8533,19 +8611,7 @@ export function App() {
       <aside className={`side${modHold ? " mod-hold" : ""}`}>
         <div className="side-top">
           {/* The saved servers are in Settings › Environments › Connection only (and ⌥⌘1 – ⌥⌘9, G S): the sidebar's top is the app's name. */}
-          {!phone && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="side-brand"
-              tip={tr("New chat")}
-              onClick={goHome}
-              onKeyDown={(e) => { if (e.key === "Enter") e.stopPropagation(); }}
-            >
-              <BrandMark brand={brand} className={brand === "dreamshift" ? "side-logo side-logo-ds" : "side-logo"} />
-              <BrandWordmark brand={brand} />
-            </Button>
-          )}
+          {!phone && <SideBrand brand={brand} onHome={chromeOn.home} />}
         </div>
         {phone && phoneTab === "tasks" && (tab === "reminders" || tab === "workflows" || tab === "archived") && (
           // Later, Scheduled or Archived opened from the tiles below the chats: a page with a way back.
@@ -8559,7 +8625,7 @@ export function App() {
         {phone && (
           <div className="phone-head">
             <h1>{tr(phoneTab === "todos" ? "To-dos" : phoneTab === "bots" ? "Bots" : tab === "reminders" || tab === "workflows" || tab === "archived" ? tabName(tab) : "Chats")}</h1>
-            {(phoneTab === "tasks" || phoneTab === "bots") && (phoneTab === "bots" ? <SideSort sidebar={{ ...sidebarSort, sort: botSort }} onChange={(x) => setBotSort(x.sort)} who={who} onWho={setWho} showWho={mp && !onlyMine} bots /> : <SideSort sidebar={sidebarSort} onChange={saveSidebar} who={who} onWho={setWho} showWho={mp && !onlyMine} />)}
+            {(phoneTab === "tasks" || phoneTab === "bots") && (phoneTab === "bots" ? <SideSort sidebar={botSortSide} onChange={chromeOn.botSort} who={who} onWho={setWho} showWho={mp && !onlyMine} bots /> : <SideSort sidebar={sidebarSort} onChange={chromeOn.saveSidebar} who={who} onWho={setWho} showWho={mp && !onlyMine} />)}
           </div>
         )}
         {phone && phoneTab === "tasks" && workingTab && (tab === "input" || tab === "working") && (
@@ -8582,19 +8648,7 @@ export function App() {
           />
         )}
         <div className={`side-actions${phone ? "" : " compact"}`}>
-          {!phone && (
-            <Button
-              variant="primary"
-              size="sm"
-              className={`side-new${creating ? " sel" : ""}`}
-              icon={<I.plus />}
-              onClick={() => setCreating(true)}
-              tip={`${tr("New chat")} · C`}
-              aria-label={tr("New chat")}
-              data-hint="new"
-              aria-keyshortcuts={ariaKeys("C")}
-            />
-          )}
+          {!phone && <SideNewChat creating={creating} onNew={chromeOn.newChat} />}
           <SearchField
             className="side-search"
             size="sm"
@@ -8654,58 +8708,24 @@ export function App() {
             </SidebarRow>
           )}
           {(phone || sideShown("todos")) && <YourTodos
-            {...todoProps}
+            {...todoSideProps}
+            {...(phone && phoneTab === "todos" ? { all: tasks } : {})}
             mode={phone && phoneTab === "todos" ? "list" : "side"}
-            onPage={showTodos}
+            onPage={chromeOn.todosPage}
             sel={todosPage && !creating}
             listen={(!todosPage || (phone && phoneTab === "todos")) && !sideSplit}
           />}
           {!phone && !botsShown && (
             // With Bots off (a feature flag) Chats is the only view: no Chats/Bots switch, the filter sits by the search.
             <span className="side-sort-slot">
-              <SideSort sidebar={sidebarSort} onChange={saveSidebar} who={who} onWho={setWho} showWho={mp && !onlyMine} />
+              <SideSort sidebar={sidebarSort} onChange={chromeOn.saveSidebar} who={who} onWho={setWho} showWho={mp && !onlyMine} />
             </span>
           )}
         </div>
         {!phone && botsShown && (
           <div className="seg-row">
-            <Segmented
-              tabs
-              as="nav"
-              label={tr("Views")}
-              value={botsMode ? "bots" : "chats"}
-              onChange={(v) => setSideMode(v)}
-              options={[
-                {
-                  value: "chats" as const,
-                  tip: `${tr("Chats")} · G I`,
-                  label: (
-                    <>
-                      <I.message />
-                      {tr("Chats")}
-                      {loaded && byTab.input.length > 0 && <Count tone="strong">{byTab.input.length}</Count>}
-                    </>
-                  ),
-                },
-                ...(botsShown
-                  ? [{
-                      value: "bots" as const,
-                      tip: `${tr("Bots")} · G B`,
-                      onPointerEnter: followBotPointer,
-                      onPointerMove: followBotPointer,
-                      onPointerLeave: stopBotPointer,
-                      onPointerCancel: stopBotPointer,
-                      label: (
-                        <>
-                          <BotFace face="g:smile" size={28} mascot rowHover />
-                          {tr("Bots")}
-                        </>
-                      ),
-                    }]
-                  : []),
-              ]}
-            />
-            {botsMode ? <SideSort sidebar={{ ...sidebarSort, sort: botSort }} onChange={(x) => setBotSort(x.sort)} who={who} onWho={setWho} showWho={mp && !onlyMine} bots /> : <SideSort sidebar={sidebarSort} onChange={saveSidebar} who={who} onWho={setWho} showWho={mp && !onlyMine} />}
+            <SideViews bots={botsMode} needs={loaded ? byTab.input.length : 0} onMode={chromeOn.sideMode} />
+            {botsMode ? <SideSort sidebar={botSortSide} onChange={chromeOn.botSort} who={who} onWho={setWho} showWho={mp && !onlyMine} bots /> : <SideSort sidebar={sidebarSort} onChange={chromeOn.saveSidebar} who={who} onWho={setWho} showWho={mp && !onlyMine} />}
           </div>
         )}
         {TABS.find((t) => t.id === tab)?.icon && (
@@ -8733,6 +8753,7 @@ export function App() {
                 flash(un ? tr("Marked as unread") : tr("Marked as read"), { undo: true });
               }}
               onPin={!(t.bot ? isEndedBot(t) : t.status === "archived") && !t.channel ? () => void setPinned(t, !isPinned(t, pinWho())) : null}
+              priority={!t.bot && t.status !== "archived" ? { on: isPriority(t), choices: PRIORITY_CHOICES, onSet: (on, minutes) => void setPriority(t, on, minutes) } : null}
               onLater={
                 t.bot && !isEndedBot(t) && !t.channel
                   ? () => {
@@ -8812,7 +8833,7 @@ export function App() {
             }
           }}
         >
-          <NewBotFolderPopover at={newBotFolderAt} onCreate={(name) => addBotFolder("", name)} onClose={() => setNewBotFolderAt(null)} />
+          <NewBotFolderPopover at={newBotFolderAt} onCreate={chromeOn.newBotFolder} onClose={chromeOn.closeBotFolder} />
           {!loaded ? (
             <SidebarTasksSkeleton rows={6} label={tr("Loading")} />
           ) : botsMode && !query.trim() ? (
@@ -9076,22 +9097,15 @@ export function App() {
                         : undefined
                     }
                   >
-                    <SidebarRow
-                      size="sm"
+                    <DrawerHead
+                      id={g.id}
+                      label={g.label}
+                      keys={g.keys}
                       open={open}
-                      onClick={() => toggleDrawer(g.id)}
-                      tip={g.keys ? `${tr(g.label)} · ${g.keys}` : tr(g.label)}
-                      kbd={g.keys}
-                      trailing={
-                        g.thin ? (
-                          g.count === null && readingArchive ? <Skeleton className="sk-archive-count" /> : g.count !== null && <span className="side-drawer-n">{g.count ?? g.rows.length}</span>
-                        ) : (
-                          g.rows.length > 0 && <span className="side-drawer-n">{g.rows.length}</span>
-                        )
-                      }
-                    >
-                      {tr(g.label)}
-                    </SidebarRow>
+                      n={g.thin ? (g.count === null ? null : (g.count ?? g.rows.length)) : g.rows.length > 0 ? g.rows.length : null}
+                      loading={!!g.thin && g.count === null && readingArchive}
+                      onToggle={chromeOn.toggleDrawer}
+                    />
                     <div className="side-drawer-body" aria-hidden={!open} inert={!open}>
                       <div className="side-drawer-inner">
                         <div className="side-drawer-list">
@@ -9158,20 +9172,11 @@ export function App() {
         {setupShown && !setupTaskOpen && (
           <AppsBox
             head={!showSetup(setupList) ? null : setupList?.agentTask ? tr("The setup agent is working") : tr("Set up Dreamshift: {n} open", { n: progress(setupList?.items ?? []).open })}
-            onOpen={openSetupTask}
+            onOpen={chromeOn.setupOpen}
             rows={appRows}
-            onPair={() => setPairOpen(true)}
-            onInstall={installMacApp}
-            onClose={() => {
-              setAppsClosed(true);
-              setSetupForced(false);
-              record(tr("Hid “Set up Dreamshift”"), () => {
-                setAppsClosed(false);
-                setSetupForced(true);
-                return api.saveSettings({ appsBoxClosed: false });
-              });
-              void api.saveSettings({ appsBoxClosed: true }).catch(() => {});
-            }}
+            onPair={chromeOn.pair}
+            onInstall={chromeOn.install}
+            onClose={chromeOn.appsClose}
           />
         )}
         {server && <SiteLoginRequests prompts={prompts} />}
@@ -9220,13 +9225,13 @@ export function App() {
             connected={connected}
             lang={lang}
             cloudUrl={me?.cloudUrl}
-            onLanguage={changeLanguage}
-            onSettings={() => openSettingsFull("general")}
-            onModels={() => setAccounts(true)}
-            onShortcuts={() => openSettingsFull("keybindings")}
-            onTour={() => setTour(true)}
-            onReport={() => void openReport({ task: task?.id ?? null })}
-            onSignOut={servers.desktop ? servers.add : undefined}
+            onLanguage={chromeOn.language}
+            onSettings={chromeOn.settings}
+            onModels={chromeOn.models}
+            onShortcuts={chromeOn.shortcuts}
+            onTour={chromeOn.tour}
+            onReport={chromeOn.report}
+            onSignOut={servers.desktop ? chromeOn.signOut : undefined}
           />
         </div>
         </div>
@@ -9345,7 +9350,7 @@ export function App() {
                 </Button>
               </header>
             )}
-            {!loaded ? <ChatSkeleton centered label={tr("Loading…")} /> : <>
+            {!loaded || selectedStarting ? <ChatSkeleton centered label={tr("Loading…")} /> : <>
             <h2>{tr(EMPTY[listTab][0])}</h2>
             <p className="muted">{tr(EMPTY[tab][1])}</p>
             {(tab === "input" || tab === "working") && (
@@ -9639,7 +9644,7 @@ export function App() {
       )}
       {reconnect && <ReconnectBanner key={reconnect.since} state={reconnect} onRetry={() => retryNowRef.current()} />}
       {!inPractice() && <KeyHint below={!!toast} />}
-      <RecordingPill onOpen={openRecordingBox} />
+      <RecordingPill onOpen={chromeOn.recording} />
       <Peek
         tasks={filterTasks(tasks, who)}
         selected={selected}
@@ -9736,17 +9741,7 @@ export function App() {
       {/* Last in the DOM on purpose: Electron applies drag regions in DOM order, not by z-index, so the
          sidebar's and the heads' drag strips (later in the page) would swallow these buttons' clicks. */}
       {!phone && (
-        <div className="frame-nav">
-          <IconButton label={sideOff ? tr("Show sidebar") : tr("Hide sidebar")} tip={sideOff ? tr("Show sidebar · ⌘B") : tr("Hide sidebar · ⌘B")} onClick={toggleSide}>
-            <I.sidebar />
-          </IconButton>
-          <IconButton label={tr("Back")} tip={tr("Back · ⌘[")} disabled={!navCanBack(nav)} onClick={() => navGo(-1)}>
-            <I.back />
-          </IconButton>
-          <IconButton label={tr("Forward")} tip={tr("Forward · ⌘]")} disabled={!navCanForward(nav)} onClick={() => navGo(1)}>
-            <I.forward />
-          </IconButton>
-        </div>
+        <FrameNav sideOff={sideOff} canBack={navCanBack(nav)} canForward={navCanForward(nav)} onSide={chromeOn.toggleSide} onBack={chromeOn.back} onForward={chromeOn.forward} />
       )}
       {/* Last in the window: the dividers' no-drag strips must come after the headers' window-drag areas, or the
           desktop app (Windows above all) gives their top part to moving the window instead of the drag (#1822). */}

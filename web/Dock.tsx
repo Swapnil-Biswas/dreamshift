@@ -4,9 +4,9 @@
 import { api, type ChatEvent, type Command, type RemindFrom, type Task } from "./api.ts";
 import { ArtifactCards, artifactsIn } from "./Artifact.tsx";
 import { Fragment, useEffect, useId, useRef, useState } from "react";
-import { AskField, QuestionThread, questionsFor } from "./CardQA.tsx";
+import { QuestionThread, questionsFor } from "./CardQA.tsx";
 import { Dot, Badge, Button, Chip, IconButton, Kbd, Shimmer } from "./ui.tsx";
-import { CardFoot, CardTag, useCardLetters } from "./DecisionLook.tsx";
+import { CardFoot, CardTag, FoldRow, useCardLetters } from "./DecisionLook.tsx";
 import { cardTarget, clearCardTarget, setCardTarget, setTargetDraft, takeTargetDraft, useCardTarget } from "./cardtarget.ts";
 import { isTyping } from "./typing.ts";
 import { Checkbox } from "./components/ui/checkbox.tsx";
@@ -32,9 +32,11 @@ import {
   usePicks,
   type CardRef,
 } from "./Chat.tsx";
-import { doneSteps, foldLineText, proposalButtons, wantsText, withNoteLabel, type AskEv, type Dock, type DoneEv } from "./dock.ts";
+import { doneSteps, foldLine, proposalButtons, wantsText, withNoteLabel, type AskEv, type Dock, type DoneEv } from "./dock.ts";
 import { approvalGone, clock, isSameDay, openApproval, useMinuteTick } from "./approval.ts";
 import { I } from "./icons.tsx";
+import { VoiceError, VoiceMic, useVoice } from "./Voice.tsx";
+import { appendSaid, dictate, showBox } from "./voicetext.ts";
 import { MacCmd } from "./Mac.tsx";
 import { Md } from "./md.tsx";
 import { extraLinks, fieldsReply, replyWithFields } from "./cardparts.ts";
@@ -49,7 +51,6 @@ export const DOCK_KEY = "taskdesk:dock-key";
 const hostOf = (url: string) => (URL.canParse(url) ? new URL(url).host : url);
 const tipFor = (task: Task, action: OwnerAction, tip: string) => (canDo(task, action) ? tip : onlyText(task, action));
 /** An option's label with " + note" when the reply box holds text (withNoteLabel of dock.ts, in the person's language). */
-const noteLabel = (tr: (k: string, v?: Record<string, string | number>) => string, label: string, note: string) => (withNoteLabel(label, note) === label ? label : tr("{label} + note", { label }));
 
 export type DockProps = {
   task: Task;
@@ -118,16 +119,10 @@ export function OpenCards(p: DockProps) {
  *  click (or a number key) shows the card whole again. */
 export function FoldedOpenCard({ card, onOpen }: { card: AskEv | DoneEv; onOpen: () => void }) {
   const tr = useT();
+  const line = foldLine(card);
   return (
-    <section className="dock" aria-label={card.kind === "done" ? tr("Done") : tr("Needs you")}>
-      {/* design-lint: allow a whole card line that opens, like the folded past cards, not a Button */}
-      <button type="button" className="dock-folded" onClick={onOpen} data-tip={tr("Show the whole card · 1")} aria-expanded={false}>
-        <Dot tone="accent" />
-        <span className="dock-folded-text">{foldLineText(card, tr)}</span>
-        <span className="dock-folded-open">
-          {tr("Show card")} <I.chevron />
-        </span>
-      </button>
+    <section className="dock dock-fold" aria-label={card.kind === "done" ? tr("Done") : tr("Needs you")}>
+      <FoldRow icon={line.icon} title={line.title} answer={tr("Show card")} tone="accent" onOpen={onOpen} tip={tr("Show the whole card · 1")} />
     </section>
   );
 }
@@ -440,32 +435,44 @@ function CardFields({ task, card, fields, values, onValues, hasOptions, can, onS
     );
     if (focus) setTargetDraft(task, valuesRef.current[i] ?? "");
   };
-  // The reply box points at the first empty field once the card is there, without taking the focus: ↵ opens it there.
+  // The reply box points at the first empty field once the card is there; the field itself takes the focus when nobody types.
   useEffect(() => {
     if (!can) return;
     const first = valuesRef.current.findIndex((v) => !v.trim());
     point(first >= 0 ? first : 0, false);
+    // The first empty field takes the focus when the card comes in, but never while the person types somewhere else.
+    if (!isTyping()) document.getElementById(`${task}-${card}-field-${first >= 0 ? first : 0}`)?.focus({ preventScroll: true });
     return () => clearCardTarget(task, card);
   }, [task, card, can]);
   useModEnter(ready && can && !hasOptions, () => send());
   return (
     <div className="dock-opts card-fields" role="group" aria-label={tr("Form")}>
-      {fields.map((f, i) => {
-        const v = values[i] ?? "";
-        const on = at === i;
-        return (
-          <div className={`dock-opt-wrap card-field-row${on ? " on" : ""}${f.kind ? ` ${f.kind}` : ""}`} key={f.label + i}>
-            {/* design-lint: allow the same option row as every card's (dock-opt) */}
-            <button type="button" className="dock-opt" disabled={!can} onClick={() => point(i)} aria-pressed={on} data-tip={tr("Type it in the reply box")}>
-              <span className="opt-text">
-                <span className="opt-desc card-field-label">{f.label}</span>
-                <span className={`opt-label card-field-value${v.trim() ? "" : " unset"}`}>{v.trim() ? v : f.placeholder || (on ? tr("Type it in the reply box below") : "–")}</span>
-              </span>
-              {v.trim() ? <I.check /> : on ? <span className="card-field-here">{tr("Field {n} of {of}", { n: i + 1, of: fields.length })}</span> : null}
-            </button>
-          </div>
-        );
-      })}
+      {fields.map((f, i) => (
+        <CardFieldRow
+          key={f.label + i}
+          task={task}
+          card={card}
+          field={f}
+          index={i}
+          count={fields.length}
+          value={values[i] ?? ""}
+          on={at === i}
+          can={can}
+          onPoint={() => point(i, false)}
+          onChange={(text) => {
+            const all = valuesRef.current.map((x, k) => (k === i ? text : x));
+            valuesRef.current = all;
+            onValuesRef.current(all);
+          }}
+          onEnter={() => {
+            const all = valuesRef.current;
+            const next = all.findIndex((v, k) => k > i && !v.trim());
+            if (next >= 0) point(next);
+            else if (i + 1 < fields.length) point(i + 1);
+            else if (!hasOptions) send(all);
+          }}
+        />
+      ))}
       {!hasOptions && (
         <div className="dock-opt-wrap">
           {/* design-lint: allow the same option row as every card's (dock-opt) */}
@@ -477,6 +484,60 @@ function CardFields({ task, card, fields, values, onValues, hasOptions, can, onS
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+/** One row of a card's form: the label, the field to type or dictate into (the mic on its right), the check once it has
+ *  a value. The chat's reply box below writes to the same value ("Field 2 of 2 · …"), so a form can also be answered
+ *  with one prompt. ↵ in a one-line field moves on; a long field takes ↵ as a new line (⌘↵ sends). */
+function CardFieldRow({ task, card, field, index, count, value, on, can, onPoint, onChange, onEnter }: { task: string; card: string; field: NonNullable<AskEv["fields"]>[number]; index: number; count: number; value: string; on: boolean; can: boolean; onPoint: () => void; onChange: (text: string) => void; onEnter: () => void }) {
+  const tr = useT();
+  const box = `card:${card}:${index}`;
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const el = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
+  // Dictated words come in at the end of what is in the field (voicetext.ts).
+  useEffect(() => showBox(box, (said) => onChangeRef.current(appendSaid(valueRef.current, said))), [box]);
+  const voice = useVoice(box, (rec) => rec && dictate(box, rec, { before: valueRef.current, after: "" }), { label: field.label });
+  const long = field.kind === "long";
+  const Tag = long ? "textarea" : "input";
+  return (
+    <div className={`dock-opt-wrap card-field-row${on ? " on" : ""}${field.kind ? ` ${field.kind}` : ""}`}>
+      <div className="dock-opt card-field-box" onClick={() => { onPoint(); el.current?.focus(); }}>
+        <label className="opt-text" htmlFor={`${task}-${card}-field-${index}`}>
+          <span className="opt-desc card-field-label">{field.label}</span>
+          <Tag
+            ref={el as never}
+            id={`${task}-${card}-field-${index}`}
+            className="card-field-input"
+            disabled={!can}
+            value={value}
+            rows={long ? 3 : undefined}
+            placeholder={field.placeholder || tr("Field {n} of {of}", { n: index + 1, of: count })}
+            spellCheck
+            onFocus={onPoint}
+            onChange={(e) => onChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+              if (long && !e.metaKey && !e.ctrlKey) return;
+              if (e.metaKey || e.ctrlKey) return; // ⌘↵ sends the card (useModEnter)
+              e.preventDefault();
+              if (value.trim()) onEnter();
+            }}
+          />
+        </label>
+        {value.trim() && !voice.recording ? <I.check /> : null}
+        <VoiceMic voice={voice} />
+        {voice.recording && (
+          <IconButton size="sm" className="voice-mic" onMouseDown={(e) => e.preventDefault()} onClick={() => voice.toggle()} tip={tr("Stop and put the text in the box")} label={tr("Stop and put the text in the box")}>
+            <I.check />
+          </IconButton>
+        )}
+      </div>
+      <VoiceError voice={voice} />
     </div>
   );
 }
@@ -861,24 +922,51 @@ function DockProposal({ p, ask }: { p: DockProps; ask: AskEv }) {
 function DockDone({ p, done }: { p: DockProps; done: DoneEv }) {
   const tr = useT();
   const uid = useId();
+  const root = useRef<HTMLDivElement>(null);
   const { task } = p;
-  const note = p.note.trim();
   const steps = done.nextSteps ?? [];
   const todos = done.todos ?? [];
   const openTodos = todos.filter((t) => !t.done).length;
   const s = doneSteps(steps, done.reminded);
-  const picks = usePicks(true, (idx) => p.onNextMany(idx.map((k) => s.keys[k]).filter((i) => i !== undefined), note));
-  const [asking, setAsking] = useState<number | null>(null);
-  useExplainKey(true, (k) => k < s.keys.length && setAsking(s.keys[k]));
+  // The decision look (docs/cards.md "One look for every card"): the next steps are rows like a decision's options; a row
+  // starts its step at once, its box (⇧1–9) ticks it, and "Start n steps" (⌘↵) starts the ticked ones, else the first.
+  const picks = usePicks(true, (idx) => p.onNextMany(idx.map((k) => s.keys[k]).filter((i) => i !== undefined), ""));
+  const start = () => (picks.picked.length ? picks.send() : p.onNext(s.keys[0], ""));
   // With only reminders, 1 sets the first one (the card's main button).
   const firstRemind = s.main === "remind" ? remindAtOf(steps[s.remind[0]].at ?? "") : null;
-  // ⌘↵ (Ctrl+↵) takes the proposed next step: the ticked ones, else the first (recommended) one.
-  useModEnter(s.keys.length > 0, () => (picks.picked.length ? picks.send() : p.onNext(s.keys[0], note)));
+  useModEnter(s.keys.length > 0, start);
   useDockKey(true, (n) => {
     const i = s.keys[n - 1];
-    if (i !== undefined) p.onNext(i, note);
+    if (i !== undefined) p.onNext(i, "");
     else if (n === 1 && firstRemind !== null && canDo(task, "remind")) p.onRemind(firstRemind, { step: s.remind[0] });
   });
+  // "?" on a step: the reply box asks about it; the agent answers inside the card, nothing starts.
+  const askOn = (i: number, n: number, label: string) =>
+    setCardTarget({
+      task: task.id,
+      card: done.id,
+      label: tr("Question on next step {n} · {label}", { n, label }),
+      send: async (t) => {
+        p.onExplain(done.id, i, t);
+        return true;
+      },
+    });
+  useExplainKey(true, (k) => k < s.keys.length && askOn(s.keys[k], k + 1, steps[s.keys[k]].label));
+  // Question or instructions (⌘I): with ticked steps the text starts them as their note; else it goes out as a message.
+  const instructions = () =>
+    setCardTarget({
+      task: task.id,
+      card: done.id,
+      label: tr("Question or instructions · {card}", { card: tr("Done") }),
+      send: async (t) => {
+        if (!picks.picked.length) return "message";
+        p.onNextMany(picks.picked.map((k) => s.keys[k]).filter((i) => i !== undefined), t);
+        picks.clear();
+        return true;
+      },
+    });
+  useCardLetters(true, root, { instructions });
+  useEffect(() => () => clearCardTarget(task.id, done.id), [task.id, done.id]);
   const kindTag = (kind: string) =>
     kind === "new" ? (
       <span className="step-kind kind-new">
@@ -886,9 +974,11 @@ function DockDone({ p, done }: { p: DockProps; done: DoneEv }) {
       </span>
     ) : null;
   const canArchive = canDo(task, "archive");
+  const n = picks.picked.length;
   return (
-    <div className="dock-card done">
+    <div className="dock-card decision done" data-card={done.id} ref={root}>
       <div className="dock-body">
+        <CardTag icon={<I.check />} text={tr("Done")} tone="info" />
         <CardText text={done.summary} className="dock-summary" />
         <MediaList paths={mediaOf(done)} />
         <ArtifactCards items={artifactsIn(done.links, done.summary)} />
@@ -902,74 +992,77 @@ function DockDone({ p, done }: { p: DockProps; done: DoneEv }) {
             ))}
           </div>
         )}
-        {/* The steps as a list, the first (recommended) one dark, like the classic cards; several can be ticked. */}
         {s.keys.length > 0 && (
-          <div className="dock-steps">
+          <div className="dock-opts dock-steps">
             {s.keys.map((i, k) => (
               <Fragment key={steps[i].label + i}>
-              <div className={`dock-opt-wrap${picks.picked.includes(k) ? " picked" : ""}`}>
-                <button
-                  type="button"
-                  className={`dock-opt${k === 0 ? " first" : ""}`}
-                  onClick={() => p.onNext(i, note)}
-                  data-tip={steps[i].kind === "new" ? `${tr("Starts a new chat in the same folder; this one stays open")} · ${k + 1}` : `${tr("The agent goes on with this here")} · ${k + 1}`}
-                  aria-keyshortcuts={[ariaKeys(k < 9 && k + 1), k === 0 ? ariaKeys("⌘↵") : undefined].filter(Boolean).join(" ") || undefined}
-                >
-                  {k < 9 && <Kbd hint>{k + 1}</Kbd>}
-                  <span className="opt-text">
-                    <span className="opt-label">{noteLabel(tr, steps[i].label, note)}</span>
-                    {stepText(steps[i]) && <span className="opt-desc">{stepText(steps[i])}</span>}
-                  </span>
-                  {kindTag(steps[i].kind)}
-                  {k === 0 && <Kbd className="dock-mod">⌘↵</Kbd>}
-                </button>
-                {s.keys.length > 1 && <PickBox on={picks.picked.includes(k)} n={k + 1} keys label={steps[i].label} onToggle={() => picks.toggle(k)} />}
-                <ExplainBtn n={k + 1} keys what="next step" label={steps[i].label} asked={questionsFor(done.qa, i).length > 0} onExplain={() => setAsking((a) => (a === i ? null : i))} />
-              </div>
-              {asking === i && <AskField placeholder={tr("Your question on this next step. ↵ sends, empty ↵ asks for an explanation")} onSend={(text) => p.onExplain(done.id, i, text)} onClose={() => setAsking(null)} />}
-              <QuestionThread qa={done.qa} option={i} />
+                <div className={`dock-opt-wrap${picks.picked.includes(k) ? " picked" : ""}`}>
+                  {/* design-lint: allow the same option row as every card's (dock-opt) */}
+                  <button
+                    type="button"
+                    className="dock-opt"
+                    onClick={() => p.onNext(i, "")}
+                    data-tip={steps[i].kind === "new" ? `${tr("Starts a new chat in the same folder; this one stays open")} · ${k + 1}` : `${tr("The agent goes on with this here")} · ${k + 1}`}
+                    aria-keyshortcuts={ariaKeys(k < 9 && k + 1)}
+                  >
+                    {k < 9 && <Kbd hint>{k + 1}</Kbd>}
+                    <span className="opt-text">
+                      <span className="opt-label">{steps[i].label}</span>
+                      {stepText(steps[i]) && <span className="opt-desc">{stepText(steps[i])}</span>}
+                    </span>
+                    {kindTag(steps[i].kind)}
+                  </button>
+                  <PickBox on={picks.picked.includes(k)} n={k + 1} keys label={steps[i].label} onToggle={() => picks.toggle(k)} />
+                  <ExplainBtn n={k + 1} keys what="next step" label={steps[i].label} asked={questionsFor(done.qa, i).length > 0} onExplain={() => askOn(i, k + 1, steps[i].label)} />
+                </div>
+                <QuestionThread qa={done.qa} option={i} />
               </Fragment>
             ))}
-            {s.keys.length > 1 && <PicksBar count={picks.picked.length} keys onSend={picks.send} onClear={picks.clear} what="next steps" />}
           </div>
         )}
-        {/* One foot row: Archive, the agent's reminders and the links. No divider, no hint line (the to-dos note is in the tip).
-            With only reminders, the first one is the main button before Archive: an archived task gets no reminder. */}
-        <div className="dock-foot">
-          {s.main === "remind" && (
-            <Button
-              variant="primary"
-              size="sm"
-              className="dock-archive primary"
-              disabled={firstRemind === null || !canDo(task, "remind")}
-              onClick={() => firstRemind !== null && p.onRemind(firstRemind, { step: s.remind[0] })}
-              tip={tipFor(task, "remind", `${remindTip(steps[s.remind[0]].at ?? "", steps[s.remind[0]].reply)} · 1`)}
-              icon={<I.bell />}
-              kbd="1"
-            >
-              {firstRemind === null ? tr("Passed") : tr("Remind me {when}", { when: whenAt(firstRemind) })}
-            </Button>
-          )}
-          <Button
-            variant={s.main === "archive" ? "primary" : "outline"}
-            size="sm"
-            className={`dock-archive${s.main === "archive" ? " primary" : ""}`}
-            disabled={!canArchive}
-            onClick={p.onArchive}
-            data-hint="archive"
-            tip={tipFor(task, "archive", openTodos ? tr("{action}; the open to-dos stay in To-dos · E", { action: tr(archiveKey(task)) }) : `${tr(archiveKey(task))} · E`)}
-            icon={<I.archive />}
-            kbd="E"
-          >
-            {tr(archiveKey(task))}
-          </Button>
-          {(() => {
-            const chips = s.main === "remind" ? s.remind.slice(1) : s.remind;
-            return chips.length > 0 && <RemindChips task={task} items={chips.map((i) => ({ at: steps[i].at ?? "", label: steps[i].label, reply: steps[i].reply, from: { step: i } }))} onRemind={p.onRemind} />;
-          })()}
-          <LinkChips links={extraLinks(done.links, done.summary)} />
-        </div>
+        {(() => {
+          const chips = s.main === "remind" ? s.remind.slice(1) : s.remind;
+          const links = extraLinks(done.links, done.summary);
+          return (chips.length > 0 || links.length > 0) && (
+            <div className="dock-foot">
+              {chips.length > 0 && <RemindChips task={task} items={chips.map((i) => ({ at: steps[i].at ?? "", label: steps[i].label, reply: steps[i].reply, from: { step: i } }))} onRemind={p.onRemind} />}
+              <LinkChips links={links} />
+            </div>
+          );
+        })()}
       </div>
+      {/* The centred foot of every card: start the steps (⌘↵), Archive (E), Question or instructions (⌘I). */}
+      <CardFoot task={task.id} card={done.id} onInstructions={instructions}>
+        {s.keys.length > 0 && (
+          <Button variant="primary" onClick={start} kbd="⌘↵" tip={n ? tr("Starts the ticked steps") : tr("Starts the first, recommended step")}>
+            {n > 1 ? tr("Start {n} steps", { n }) : n === 1 ? tr("Start 1 step") : tr("Start step 1")}
+          </Button>
+        )}
+        {s.main === "remind" && (
+          <Button
+            variant="primary"
+            disabled={firstRemind === null || !canDo(task, "remind")}
+            onClick={() => firstRemind !== null && p.onRemind(firstRemind, { step: s.remind[0] })}
+            tip={tipFor(task, "remind", `${remindTip(steps[s.remind[0]].at ?? "", steps[s.remind[0]].reply)} · 1`)}
+            icon={<I.bell />}
+            kbd="1"
+          >
+            {firstRemind === null ? tr("Passed") : tr("Remind me {when}", { when: whenAt(firstRemind) })}
+          </Button>
+        )}
+        <Button
+          variant={s.main === "archive" ? "primary" : "outline"}
+          className="dock-archive-btn"
+          disabled={!canArchive}
+          onClick={p.onArchive}
+          data-hint="archive"
+          tip={tipFor(task, "archive", openTodos ? tr("{action}; the open to-dos stay in To-dos · E", { action: tr(archiveKey(task)) }) : `${tr(archiveKey(task))} · E`)}
+          icon={<I.archive />}
+          kbd="E"
+        >
+          {tr(archiveKey(task))}
+        </Button>
+      </CardFoot>
     </div>
   );
 }

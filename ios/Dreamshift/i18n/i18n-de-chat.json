@@ -396,8 +396,6 @@
  "Next card": "Nächste Karte",
  "Questions on this card": "Fragen zu dieser Karte",
  "The agent answers…": "Der Agent antwortet…",
- "Your question on this option. Empty asks for an explanation": "Deine Frage zu dieser Option. Leer fragt nach einer Erklärung",
- "Your question on this next step. Empty asks for an explanation": "Deine Frage zu diesem nächsten Schritt. Leer fragt nach einer Erklärung",
  "Ask about this option": "Zu dieser Option fragen",
  "Ask about this next step": "Zu diesem nächsten Schritt fragen",
  "Asked about {card}. It comes back with the answer.": "Frage zu {card} gestellt. Die Karte kommt mit der Antwort zurück.",
@@ -758,6 +756,13 @@
  "Card {n} of {of}": "Karte {n} von {of}",
  "Sends in {s} s": "Wird in {s} s gesendet",
  "Question on the stack · {title}": "Rückfrage an den Stapel · {title}",
+ "Question on next step {n} · {label}": "Frage zu Schritt {n} · {label}",
+ "Start {n} steps": "{n} Schritte starten",
+ "Start 1 step": "1 Schritt starten",
+ "Start step 1": "Schritt 1 starten",
+ "Starts the ticked steps": "Startet die angehakten Schritte",
+ "Starts the first, recommended step": "Startet den ersten, empfohlenen Schritt",
+ "Type it in the reply box; ticked steps take it along as their note": "Im Eingabefeld schreiben; angehakte Schritte nehmen den Text als Notiz mit",
  "Question on option {n} · {label}": "Frage zu Option {n} · {label}",
  "Question or instructions · {card}": "Rückfrage oder Anweisung · {card}",
  "The agent’s reply will appear on the card.": "Die Antwort des Agenten erscheint auf der Karte.",
@@ -793,5 +798,8 @@
  "Field {n} of {of} · {label}": "Feld {n} von {of} · {label}",
  "Field {n} of {of}": "Feld {n} von {of}",
  "Type it in the reply box": "Schreib es ins Eingabefeld",
- "Form": "Formular"
+ "Form": "Formular",
+ "1 to-do open": "1 To-do offen",
+ "{n} to-dos open": "{n} To-dos offen",
+ "Show card": "Karte zeigen"
 }

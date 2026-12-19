@@ -63,10 +63,11 @@ import { stickToEnd } from "./stickend.ts";
 import { JumpDownButton, NewMessagesPill, useChatScroll } from "./ChatScroll.tsx";
 import { answeredBy, authorOf, canDo, getMe, isMine, isMultiplayer, myId, nameOrYou, onlyText, personName, useMe, type OwnerAction } from "./team.ts";
 import { AddAccount, Avatar } from "./Team.tsx";
-import { askIsOpen, letGoOfBox, cardAnswers, cardFolded, foldLineText, NO_FOLD, openCardOf, sentAfterCard, type CardFold, dockOf, doneAnswers, replyArchiveOf, answeredBelow, wantsText, type CardAnswer, type DoneAnswer } from "./dock.ts";
+import { askIsOpen, letGoOfBox, cardAnswers, cardFolded, foldLine, NO_FOLD, openCardOf, sentAfterCard, type CardFold, dockOf, doneAnswers, replyArchiveOf, answeredBelow, wantsText, type CardAnswer, type DoneAnswer } from "./dock.ts";
 import { archiveKey, needsYou, viewOf } from "./view.ts";
 import { rowMark, rowMarkText } from "./rowstatus.ts";
 import { DOCK_KEY, FoldedOpenCard, OpenCards } from "./Dock.tsx";
+import { FoldRow, foldAnswerText } from "./DecisionLook.tsx";
 import { closeAnswered } from "./approval.ts";
 import { ChatFind } from "./ChatFind.tsx";
 import { showPlan } from "./plan.ts";
@@ -745,23 +746,26 @@ export function AskCard({
   const ran = runs.filter((r) => r?.exitCode === 0).length;
   // Answered (a written answer, an option) while some of its commands never ran: say so, it is not done.
   const notRun = ev.answered && !ev.closed ? ev.commands.filter((_, i) => !runs[i] && !ev.mac?.[i]).length : 0;
-  if (!open)
+  if (!open) {
+    const line = foldLine(ev, answer);
+    const answered = foldAnswerText(line, tr);
     return (
-      <Collapsible open={false} onOpenChange={setOpen} className="card ask faded folded">
-        <CollapsibleTrigger className="fold-head" data-tip={tr("Show the whole card")}>
-          <span className="card-icon">
-            <I.question />
-          </span>
-          <span className="fold-q">{plainLine(ev.question)}</span>
-          {!ev.closed && by && <span className="card-by">{tr("Answered by {name}", { name: nameOrYou(by) })}</span>}
-          {notRun > 0 && <Badge tone="warn" size="sm" className="not-run">{notRun === 1 && ev.commands.length === 1 ? tr("Command not run") : tr("{n} of {count} commands not run", { n: notRun, count: ev.commands.length })}</Badge>}
-          <span className="chev">
-            <I.chevron />
-          </span>
-        </CollapsibleTrigger>
-        <AnsweredWith ev={ev} answer={answer} />
-      </Collapsible>
+      <div className="card-fold" data-ev={ev.id}>
+        <FoldRow
+          icon={line.icon}
+          title={line.title}
+          answer={answered}
+          onOpen={() => setOpen(true)}
+          extra={
+            <>
+              {!ev.closed && by && <span className="card-by">{tr("Answered by {name}", { name: nameOrYou(by) })}</span>}
+              {notRun > 0 && <Badge tone="warn" size="sm" className="not-run">{notRun === 1 && ev.commands.length === 1 ? tr("Command not run") : tr("{n} of {count} commands not run", { n: notRun, count: ev.commands.length })}</Badge>}
+            </>
+          }
+        />
+      </div>
     );
+  }
   return (
     <Collapsible open onOpenChange={setOpen} className="card ask faded unfolded">
       <CollapsibleTrigger className="card-head fold-toggle" data-tip={tr("Fold the card")}>
@@ -880,31 +884,14 @@ export function DoneCard({ ev, answer }: { ev: Ev<"done">; answer?: DoneAnswer }
   const openTodos = todos.filter((t) => !t.done).length;
   const picked = ev.chosenMany?.length ? ev.chosenMany : ev.chosen !== undefined ? [ev.chosen] : [];
   const chosenAll = picked.map((i) => steps[i]).filter(Boolean);
-  if (!open)
+  if (!open) {
+    const line = foldLine(ev, answer);
     return (
-      <Collapsible open={false} onOpenChange={setOpen} className="card done faded folded" data-ev={ev.id}>
-        <CollapsibleTrigger className="fold-head" data-tip={tr("Show the whole card")}>
-          <span className="card-icon ok">
-            <I.check />
-          </span>
-          <span className="fold-q">{headline(ev.summary) || tr("Done")}</span>
-          <span className="chev">
-            <I.chevron />
-          </span>
-        </CollapsibleTrigger>
-        {(chosenAll.length > 0 || openTodos > 0) && (
-          <div className="fold-answer">
-            {chosenAll.length > 0 && (
-              <span className="fold-pick">
-                <I.check /> {chosenAll.map((c) => (c.kind === "new" ? tr("{label} (new chat)", { label: c.label }) : c.label)).join(" · ")}
-              </span>
-            )}
-            {answer?.note && <span className="fold-note">{answer.note}</span>}
-            {!chosenAll.length && openTodos > 0 && <span className="fold-note">{openTodos === 1 ? tr("1 to-do open") : tr("{n} to-dos open", { n: openTodos })}</span>}
-          </div>
-        )}
-      </Collapsible>
+      <div className="card-fold" data-ev={ev.id}>
+        <FoldRow icon={line.icon} title={line.title || tr("Done")} answer={foldAnswerText(line, tr)} onOpen={() => setOpen(true)} />
+      </div>
     );
+  }
   return (
     <Collapsible open onOpenChange={setOpen} className="card done faded unfolded" data-ev={ev.id}>
       <CollapsibleTrigger className="card-head fold-toggle" data-tip={tr("Fold the card")}>
@@ -1865,7 +1852,7 @@ export const Chat = memo(function Chat(props: {
 }) {
   const tr = useT();
   // Who I am and the people (team.ts) decide what this chat offers: draw again when they change.
-  useMe();
+  const { person } = useMe();
   const { task, events, composerRef } = props;
   // The side chat in the side panel (`embedded`) and the main chat can both be on screen: the app's chat keys and
   // events reach the one that has the input now (chatowner.ts).
@@ -1973,10 +1960,8 @@ export const Chat = memo(function Chat(props: {
   const turnFiles = useMemo(() => turnFilesOf(rawItems, items, { live: liveTurn, liveSince: task.turnStartedAt }), [rawItems, items, liveTurn, task.turnStartedAt]);
   // The "New" divider (web/newmark.ts): fixed at what was new when the chat opened; the time is saved on leaving.
   const [seenAtOpen] = useState(() => readSeen(task.id));
-  const markKey = useMemo(() => {
-    const i = newMarkIndex(items, seenAtOpen);
-    return i < 0 ? null : itemKey(items[i]);
-  }, [items, seenAtOpen]);
+  const markIndex = useMemo(() => newMarkIndex(items, seenAtOpen, (e) => !person || authorOf(e as Parameters<typeof authorOf>[0], { owner: task.owner }) === person), [items, seenAtOpen, person, task.owner]);
+  const markKey = markIndex < 0 ? null : itemKey(items[markIndex]);
   const eventsRef = useRef(events);
   eventsRef.current = events;
   useEffect(() => {
@@ -2241,7 +2226,7 @@ export const Chat = memo(function Chat(props: {
       () =>
         (t = window.setTimeout(() => {
           opened.current = true;
-          setCount((c) => Math.max(c, openCount(items.length, newMarkIndex(items, seenAtOpen))));
+          setCount((c) => Math.max(c, openCount(items.length, markIndex)));
         }, 30)),
     );
     return () => {
@@ -2647,11 +2632,14 @@ export const Chat = memo(function Chat(props: {
       const text = draft.trim();
       setDraft("");
       // A card may point the box somewhere new while it takes the text (a form moves on to its next field): keep that one.
-      if (await target.send(text)) {
-        if (cardTarget(task.id) === target) clearCardTarget(task.id, target.card);
+      const took = await target.send(text);
+      if (took && cardTarget(task.id) === target) clearCardTarget(task.id, target.card);
+      if (!took) {
+        setDraft((d) => (d ? `${text}\n${d}` : text));
+        return;
       }
-      else setDraft((d) => (d ? `${text}\n${d}` : text));
-      return;
+      // "message": the card took nothing, the text goes on below as a plain message (`draft` still holds it here).
+      if (took !== "message") return;
     }
     const own = slashAction(draft.trim(), slashes);
     if (own) return runSlash(own.slash, own.args);

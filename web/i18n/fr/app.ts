@@ -327,6 +327,9 @@ export const FR_APP: Record<string, string> = {
   "Show or hide Bots for you": "Afficher ou masquer les Bots pour vous",
   "Voice input: off": "Saisie vocale : désactivée",
   "Agents may use the clipboard": "Les agents peuvent utiliser le presse-papiers",
+  "Start at sign-in": "Démarrer à l’ouverture de session",
+  "Could not change it. Try again.": "Impossible de le modifier. Réessayez.",
+  "Dreamshift opens by itself when you sign in to this computer, so your agents keep working; this computer": "Dreamshift s’ouvre tout seul quand vous ouvrez une session sur cet ordinateur, pour que vos agents continuent à travailler ; cet ordinateur",
   "Agents may use the clipboard: off": "Les agents peuvent utiliser le presse-papiers : désactivé",
   "Agents may use the clipboard: on": "Les agents peuvent utiliser le presse-papiers : activé",
   "Agents put text into your clipboard on the device you use, for you": "Les agents placent du texte dans le presse-papiers de l’appareil que vous utilisez, pour vous",
@@ -841,4 +844,6 @@ export const FR_APP: Record<string, string> = {
   "Manage billing, backups and security": "Gérer la facturation, les sauvegardes et la sécurité",
   "New Folder": "Nouveau dossier",
   "Hide until tomorrow": "Masquer jusqu’à demain",
+  "Connect a service…": "Connecter un service…",
+  "Search the whole catalog: Dreamshift's setups, your team's and the MCP registries": "Rechercher dans tout le catalogue : configurations de Dreamshift, celles de votre équipe et les registres MCP",
 };

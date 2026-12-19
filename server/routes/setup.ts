@@ -18,6 +18,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import type { Router } from './router.ts';
 import { DEMO, json, readBody, route } from './router.ts';
 import { byAgent, type Ctx } from '../ctx.ts';
@@ -56,7 +57,7 @@ import { dictationStatus } from '../dictate.ts';
 import { cuaPermissions, startCuaGrant } from '../macperms.ts';
 import { GH_LOGIN_CARD, forgetGithubLogin, ghLoginCommand, githubApp, githubAppProblem, githubLoginSettled, githubLogout, setGithubApp } from '../github.ts';
 import { openTerminal, terminalOutput } from '../terminal.ts';
-import { ACTIONS, applyAction, isItemId, sessionItems, isMailConnector, itemsFor, loadStored, loginsState, openItems, phoneState, resolve, saveStored, serverCuaState, serverAwakeState, type Action, type Detected, type ItemId, type Platform } from '../setupitems.ts';
+import { ACTIONS, applyAction, isItemId, sessionItems, isMailConnector, itemsFor, loadStored, localCuaState, loginsState, openItems, phoneState, resolve, saveStored, serverCuaState, serverAwakeState, localAwakeState, type Action, type Detected, type ItemId, type Platform } from '../setupitems.ts';
 import { createServerPreset, desktopOpen } from '../desktopwindows.ts';
 import { kitLink } from '../kitcmd.ts';
 
@@ -141,7 +142,7 @@ async function detect(ctx: Ctx): Promise<Partial<Record<ItemId, Detected>>> {
     // Cua Driver is not touched before the person's yes to computer use: running it (even its read-only status) makes
     // macOS attribute app access to Dreamshift, and its notice came in the middle of the first-start tour.
     out.cua = getSettings(ctx.person ?? null).features.computerUse === true ? await cuaState(s.connections.some((c) => /cua/i.test(c))) : { ok: false, detail: 'Waiting for your yes to computer use' };
-    out.awake = getSettings().keepAwake ? { ok: true, detail: 'On' } : { ok: false };
+    out.awake = localAwakeState({ on: getSettings().keepAwake, ready: ui.awakeReady });
   }
   return out;
 }
@@ -170,13 +171,16 @@ const homeOf = (ctx: Ctx) => {
   return p ? personHome(p) : os.homedir();
 };
 
-/** Computer use is done when Cua Driver is installed, its connector is added and both permissions are on. */
+/** Cua Driver as the desktop app finds it (electron/cuadriver.cjs): on Windows the one the app keeps, on Linux one on the PATH. */
+const cuaDriver = createRequire(import.meta.url)('../../electron/cuadriver.cjs') as { find(o: { platform: string }): string | null };
+
+/** Computer use is done when Cua Driver is installed and its connector is added; on a Mac also both permissions are on. */
 async function cuaState(connector: boolean): Promise<Detected> {
-  const p = await cuaPermissions();
-  if (!p.installed) return { ok: false, detail: 'Cua Driver is not installed' };
-  const missing = [p.accessibility ? '' : 'Accessibility', p.screenRecording ? '' : 'Screen Recording'].filter(Boolean);
-  if (missing.length) return { ok: false, detail: `Allow ${missing.join(' and ')}` };
-  return connector ? { ok: true, detail: 'Ready' } : { ok: false, detail: 'Connector not added (taskdesk add cua-driver)' };
+  if (process.platform === 'darwin') {
+    const p = await cuaPermissions();
+    return localCuaState({ installed: p.installed, connector, perms: p });
+  }
+  return localCuaState({ installed: !!cuaDriver.find({ platform: process.platform === 'win32' ? 'windows' : process.platform }), connector, perms: null });
 }
 
 /** Each person's setup start still on its way (the checks take a moment). */

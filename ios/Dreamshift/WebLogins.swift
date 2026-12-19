@@ -426,12 +426,12 @@ struct WebLoginsSections: View {
         // at once: its credential goes straight to the server, which checks it and keeps it there).
         Section {
             if page.paired != true, page.key != nil, LoginsKey.existing() == page.key?.publicKey {
-                Button { adding = true } label: { Label("1Password", systemImage: "plus") }.disabled(busy != nil) // i18n-ignore: a name
+                Button { adding = true } label: { managerLabel("1password") }.disabled(busy != nil)
             } else if page.paired == true {
-                LabeledContent("1Password", value: tr("On your computer")) // i18n-ignore: a name
+                LabeledContent { Text(tr("On your computer")) } label: { managerLabel("1password") }
             }
-            Button { other = "bitwarden" } label: { Label("Bitwarden", systemImage: "plus") }.disabled(busy != nil) // i18n-ignore: a name
-            Button { other = "keepassxc" } label: { Label("KeePassXC", systemImage: "plus") }.disabled(busy != nil) // i18n-ignore: a name
+            Button { other = "bitwarden" } label: { managerLabel("bitwarden") }.disabled(busy != nil)
+            Button { other = "keepassxc" } label: { managerLabel("keepassxc") }.disabled(busy != nil)
         } header: { Text(tr(SettingsTree.Passwords.connectManager)) } footer: {
             Text(page.paired == true ? tr("Your computer connects 1Password vaults (its Settings › Passwords and keys). Bitwarden and KeePassXC connect here too: a vault that fills at once.") : tr("Without a Mac, add the vaults here with a 1Password service-account token."))
         }
@@ -481,6 +481,13 @@ struct WebLoginsSections: View {
     }
 
     private func vaultText(_ g: LoginGrantItem) -> String { g.vaults.map { g.vaultNames?[$0] ?? $0 }.joined(separator: ", ") }
+
+    /// A password manager to connect: its logo, as its connected vaults show it, then its name (web Passwords.tsx).
+    @ViewBuilder private func managerLabel(_ id: String) -> some View {
+        if let app = PwApps.all.first(where: { $0.id == id }) {
+            Label { Text(app.name) } icon: { PwAppLogo(app: app, size: 22) }
+        }
+    }
 
     private func requestRow(_ g: LoginGrantItem) -> some View {
         let shown = g.shown
@@ -793,7 +800,7 @@ struct OtherManagerSheet: View {
         do {
             let r = try await api.siteLoginsAddFreeOther(manager: manager, name: val("name"), account: account, fields: sent)
             vals = [:]
-            done((true, tr("{name} added: {n} logins agents can use.", ["name": r.name, "n": r.items])))
+            done((true, r.items == 1 ? tr("{name} added: 1 login agents can use.", ["name": r.name]) : tr("{name} added: {n} logins agents can use.", ["name": r.name, "n": r.items])))
         } catch { self.error = error.localizedDescription }
     }
 }

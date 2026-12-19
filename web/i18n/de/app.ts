@@ -329,6 +329,9 @@ export const DE_APP: Record<string, string> = {
   'Show or hide Bots for you': 'Bots für dich anzeigen oder ausblenden',
   'Voice input: off': 'Spracheingabe: aus',
   'Agents may use the clipboard': 'Agenten dürfen die Zwischenablage nutzen',
+  'Start at sign-in': 'Bei der Anmeldung starten',
+  'Could not change it. Try again.': 'Das ging nicht. Versuch es noch einmal.',
+  'Dreamshift opens by itself when you sign in to this computer, so your agents keep working; this computer': 'Dreamshift öffnet sich von selbst, wenn du dich an diesem Computer anmeldest, damit deine Agenten weiterarbeiten; dieser Computer',
   'Agents may use the clipboard: off': 'Agenten dürfen die Zwischenablage nutzen: aus',
   'Agents may use the clipboard: on': 'Agenten dürfen die Zwischenablage nutzen: an',
   'Agents put text into your clipboard on the device you use, for you': 'Agenten legen Text in die Zwischenablage des Geräts, das du gerade nutzt, für dich',
@@ -847,4 +850,6 @@ export const DE_APP: Record<string, string> = {
   'Back to the chats': 'Zurück zu den Chats',
   'More lists': 'Weitere Listen',
   'Next run {when}': 'Nächster Lauf {when}',
+  'Connect a service…': 'Dienst verbinden…',
+  'Search the whole catalog: Dreamshift\'s setups, your team\'s and the MCP registries': 'Den ganzen Katalog durchsuchen: Dreamshifts Einrichtungen, die deines Teams und die MCP Registries',
 };

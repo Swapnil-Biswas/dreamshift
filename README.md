@@ -140,7 +140,7 @@ opens any chat in the terminal. No telemetry, no service in between.
 **For teams.** One server for several people, each with their own Linux user, accounts and keys. Shared Bots, a
 manager who gets their questions, and a usage page that shows where the limits go.
 
-**Docs, FAQ & comparisons.** Full setup and security docs on [dreamshift.dev/docs/](https://dreamshift.dev/docs/) (plus [llms.txt](https://dreamshift.dev/llms.txt) and [llms-full.txt](https://dreamshift.dev/llms-full.txt) for AI agents), answers to common questions in the [FAQ](https://dreamshift.dev/faq.html), ready-to-copy [Bot templates](https://dreamshift.dev/bots/templates/), and sourced [comparisons](https://dreamshift.dev/compare/) against Devin, OpenAI Codex cloud, Claude Code on the web, Cursor background agents, Manus, and Conductor.
+**Docs & FAQ.** Full setup and security docs on [dreamshift.dev/docs/](https://dreamshift.dev/docs/) (plus [llms.txt](https://dreamshift.dev/llms.txt) and [llms-full.txt](https://dreamshift.dev/llms-full.txt) for AI agents), answers to common questions in the [FAQ](https://dreamshift.dev/faq.html), and ready-to-copy [Bot templates](https://dreamshift.dev/bots/templates/).
 
 ## FAQ
 
@@ -188,6 +188,8 @@ Found a bug or want a feature? Open an [issue](https://github.com/dreamshiftdev/
 [MIT](LICENSE) © Sauerbier & Gutberlet GmbH and contributors. The name and logo are covered by [TRADEMARK.md](TRADEMARK.md). <!-- private-scan: allow copyright holder -->
 
 Third-party packages keep their own licenses. One to know: the WhatsApp chat uses [Baileys](https://github.com/WhiskeySockets/Baileys), which depends on `libsignal` (GPL-3.0). npm installs it on your machine; Dreamshift ships no binary that contains it. If you redistribute Dreamshift with WhatsApp included, check what GPL-3.0 asks of you, or turn WhatsApp off (`TASKDESK_WHATSAPP=off`).
+
+Data: the connector catalog orders services by their domain's rank in the [Majestic Million](https://majestic.com/reports/majestic-million) by Majestic-12 Ltd, under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) ([docs/connectors-catalog.md](docs/connectors-catalog.md#popularity)).
 
 Dreamshift is not affiliated with Anthropic or OpenAI. It uses the Claude Agent SDK and the Codex SDK, which have their own terms; you need your own Claude (or other provider) account to use it.
 

@@ -267,8 +267,6 @@
   "Previous card": "Carte précédente",
   "Next card": "Carte suivante",
   "The agent answers…": "L’agent répond…",
-  "Your question on this option. Empty asks for an explanation": "Votre question sur cette option. Vide demande une explication",
-  "Your question on this next step. Empty asks for an explanation": "Votre question sur cette prochaine étape. Vide demande une explication",
   "Ask about this option": "Question sur cette option",
   "Ask about this next step": "Question sur cette prochaine étape",
   "Asked about {card}. It comes back with the answer.": "Question posée à propos de {card}. La carte reviendra avec la réponse.",
@@ -731,5 +729,13 @@
   "Field {n} of {of} · {label}": "Champ {n} sur {of} · {label}",
   "Field {n} of {of}": "Champ {n} sur {of}",
   "Type it in the reply box": "Écris-le dans le champ de saisie",
-  "Form": "Formulaire"
+  "Form": "Formulaire",
+  "Question on next step {n} · {label}": "Question sur l’étape {n} · {label}",
+  "Start {n} steps": "Lancer {n} étapes",
+  "Start 1 step": "Lancer 1 étape",
+  "Start step 1": "Lancer l’étape 1",
+  "No longer needed": "Plus nécessaire",
+  "1 to-do open": "1 tâche ouverte",
+  "{n} to-dos open": "{n} tâches ouvertes",
+  "Show card": "Afficher la carte"
 }

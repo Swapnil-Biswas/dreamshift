@@ -3,7 +3,7 @@
 // cannot see: "skipped", and "done" with who did it (the setup agent or the person). The definitions and `resolve`
 // are pure (tested in setupitems.test.ts); the web draws them (web/SetupChecklist.tsx), and the setup agent gets the
 // open ones in its prompt (setupPrompt.ts) and ticks them with `POST /api/setup-items/<id>`.
-import { CATALOG } from '../web/connectorCatalog.ts';
+import { featuredPicks, setupPicks } from './connectorpicks.ts';
 import { APP_STORE, TESTFLIGHT_PUBLIC } from '../web/phoneapp.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -41,6 +41,14 @@ export type SetupItem = {
 
 /** Where the desktop app comes from, per computer (the README's download table; the release `desktop` keeps the newest
  *  stable files under these fixed names). The one way in for people: git clone + install.sh is SETUP.md's developer path. */
+/** The setup agent's steps for connectors: the services Dreamshift offers first and our setups (connectorpicks.ts). */
+function connectorsHow(): string {
+  const first = featuredPicks();
+  const rest = setupPicks().filter((p) => !first.some((f) => f.add === p.add));
+  const ids = [...first, ...rest].map((e) => `${e.title} = \`${e.add}\``).join(', ');
+  return `Ask which services the person uses: one card with \`multi: true\`, the most used ones as options (${first.map((e) => e.title).join(', ')}), and an input field for others (more: ${rest.map((e) => e.title).join(', ')}, or any other service). Add each with the kit: \`taskdesk add <id>\`, ids: ${ids}; other services: \`taskdesk search <service>\`. Keys only through the key store (\`taskdesk secret set <NAME>\` on a command card with \`secret: true\`). Browser sign-ins: the Connectors page (Connect) or the server browser.`;
+}
+
 const REL = 'github.com/dreamshiftdev/dreamshift/releases/download/desktop';
 export const DESKTOP_DOWNLOADS = `Mac: ${REL}/Taskdesk-arm64.dmg (Apple silicon) or ${REL}/Taskdesk-x64.dmg (Intel), open it and drag Dreamshift to Applications; Windows: ${REL}/TaskdeskSetup.exe; Linux: ${REL}/Taskdesk-x86_64.AppImage (arm64: ${REL}/Taskdesk-aarch64.AppImage), or the .deb / .rpm (github.com/dreamshiftdev/dreamshift/releases/tag/desktop)`;
 
@@ -151,7 +159,7 @@ export const SETUP_ITEMS: SetupItem[] = [
       label: 'Show steps',
       steps: [
         `Download the desktop app for your computer: ${DESKTOP_DOWNLOADS}. It updates itself.`,
-        'With a server: on the first start paste your server\'s invite link (taskdesk://join?…; a new one: Settings › Environments › Add › Add computer, C; on a Mac the welcome tour\'s first screen, "I already have a server › Dreamshift is already on it", or File › Server › Add Server…).',
+        'With a server: on the first start paste your server\'s invite link (taskdesk://join?…; a new one: Settings › Environments › Add › Add computer, C; the app\'s first screen, "I already have a server › Dreamshift is already installed on my server", or File › Server › Add Server…).',
         'The item ticks itself the first time the app opens Dreamshift.',
       ],
     },
@@ -205,7 +213,10 @@ export const SETUP_ITEMS: SetupItem[] = [
     about: 'GitHub, Linear, Google, Slack, Notion, … for every agent.',
     manual: { open: 'connectors', label: 'Open connectors', steps: ['Settings › Connectors', 'Click Connect next to a service; sign in, or paste its key into the hidden field.'] },
     agent: {
-      how: `Ask which services the person uses: one card with \`multi: true\`, the most used ones of Dreamshift's list as options (${CATALOG.filter((e) => e.popular).map((e) => e.title).join(', ')}), and an input field for others (the full list: ${CATALOG.filter((e) => !e.popular).map((e) => e.title).join(', ')}, or any other service). Add each with the kit: \`taskdesk add <id>\`, ids: ${CATALOG.map((e) => `${e.title} = \`${e.add}\``).join(', ')}; other services: \`taskdesk search <service>\`. Keys only through the key store (\`taskdesk secret set <NAME>\` on a command card with \`secret: true\`). Browser sign-ins: the Connectors page (Connect) or the server browser.`,
+      // Read when the brief is built: the featured services come from the registry index, which loads after start.
+      get how() {
+        return connectorsHow();
+      },
       you: 'Sign in per service, or type a key into a hidden prompt',
       check: '`taskdesk doctor` shows each connector ready',
     },
@@ -325,7 +336,7 @@ export const SETUP_ITEMS: SetupItem[] = [
       label: 'Open Your computer',
       steps: [
         `Install the desktop app on the computer: ${DESKTOP_DOWNLOADS}.`,
-        'Make an invite link here (Settings › Environments › Add › Add computer) and paste it on the app\'s first page (on a Mac the welcome tour\'s first screen, "I already have a server › Dreamshift is already on it", or File › Server › Add Server…).',
+        'Make an invite link here (Settings › Environments › Add › Add computer) and paste it on the app\'s first screen ("I already have a server › Dreamshift is already installed on my server", or File › Server › Add Server…).',
         'Connecting is your OK: the app connects the computer as yours while it is open, Settings › Your computer (⇧D) shows it. On Windows and Linux the app also asks once per chat before an agent runs something there.',
       ],
     },
@@ -499,6 +510,16 @@ export function serverCuaState(o: { allowed: boolean; computer: boolean; cua: bo
   return { ok: false, detail: 'Install and allow it on your computer' };
 }
 
+/** Computer use on this computer (the item `cua` on the desktop app's own service): Cua Driver found and its connector
+ *  added; on a Mac also its two macOS switches (`perms`, macperms.ts). A Windows PC or a Linux desktop has no such
+ *  switches (`perms` null). Fixed texts only. */
+export function localCuaState(o: { installed: boolean; connector: boolean; perms: { accessibility: boolean; screenRecording: boolean } | null }): Detected {
+  if (!o.installed) return { ok: false, detail: 'Cua Driver is not installed' };
+  const missing = o.perms ? [o.perms.accessibility ? '' : 'Accessibility', o.perms.screenRecording ? '' : 'Screen Recording'].filter(Boolean) : [];
+  if (missing.length) return { ok: false, detail: `Allow ${missing.join(' and ')}` };
+  return o.connector ? { ok: true, detail: 'Ready' } : { ok: false, detail: 'Connector not added (taskdesk add cua-driver)' };
+}
+
 /** Keep awake on a server (the item `awake`): the person's computer holds itself awake while the server runs chats there.
  *  `computers`: each online computer, its platform and its report (macagent.ts `awakeHere`). A Windows or Linux desktop
  *  app holds itself awake while it works and reports nothing: done. A Mac without a report runs an older service: it
@@ -511,6 +532,10 @@ export function serverAwakeState(o: { paired: boolean; computers: { platform: 'm
   if (o.computers.every((c) => !c.awake)) return { ok: false, detail: 'Update Dreamshift on your computer' };
   return { ok: false, detail: 'Needs a one-time step on your computer' };
 }
+
+/** Keep awake on a local install (the desktop app's own service): on, and this computer lets Dreamshift hold it awake
+ *  (macOS: the pmset sudoers rule; Linux: systemd-inhibit), as Settings › Your computer says. Fixed texts only. */
+export const localAwakeState = (o: { on: boolean; ready: boolean }): Detected => (!o.on ? { ok: false } : o.ready ? { ok: true, detail: 'On' } : { ok: false, detail: 'Needs a one-time step on your computer' });
 
 /** The passwords item's done text: the password managers the person's website-login vaults really come from
  *  (Dreamshift's own vaults, pwstore.ts, or 1Password, Bitwarden, KeePassXC), never "1Password" for all of them. */

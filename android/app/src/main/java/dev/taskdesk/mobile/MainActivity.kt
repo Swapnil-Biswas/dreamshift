@@ -531,6 +531,7 @@ class MainActivity : ComponentActivity() {
                                 Api(pairing!!), loginReturn, offline, onBroken = { store.brokenLogins.value = it }, onOpenTask = { tid -> subpage.value = null; store.openNew(tid) },
                                 vault = if (pairing!!.isDemo) null else store.vault,
                                 onGithub = if (pairing!!.isDemo) null else ({ subpage.value = null; dev.taskdesk.mobile.ui.SettingsNav.page = "connector-github" }),
+                                server = macPage?.side == "server" || me?.multiplayer == true,
                             ) { subpage.value = null }
                             else if (sub == "keys") dev.taskdesk.mobile.ui.SecretsPage(
                                 { path, method, body -> Api(pairing!!).call(path, method, body) }, offline,
@@ -892,6 +893,7 @@ class MainActivity : ComponentActivity() {
             whoShown = personal.whoShown(Viewer.of(listMe).shared), smartOrder = personal.smartOrder, botsOn = botsOn,
             hidden = hiddenRows, updating = updating, refreshing = refreshing,
             onRefresh = store::pullRefresh, onRowAction = store::listAction, onPin = store::setPin, onSeen = store::markSeen,
+            onPriority = { t, on, minutes -> store.setPriority(t.id, on, minutes) },
             archiveMore = archiveMore,
             archiveLoading = counts == null && pairing?.isDemo == false,
             archiveTotal = if (pairing?.isDemo == true) archiveKey.size else counts?.total,
@@ -1227,7 +1229,8 @@ class MainActivity : ComponentActivity() {
         remindOption = { card, i -> store.remindFrom(id, mapOf("askId" to card.id, "option" to i)) },
         remindStep = { i -> store.remindFrom(id, mapOf("step" to i)) },
         run = store::runCommand,
-        next = store::next,
+        next = { card, indices -> store.next(card, indices) },
+        nextNote = { card, indices, note -> store.next(card, indices, note) },
         todo = store::todo,
         archive = { store.archive(id) },
         openUrl = { url -> LinkOpening.open(this, url) },

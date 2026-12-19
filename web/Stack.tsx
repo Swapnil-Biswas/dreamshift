@@ -46,6 +46,7 @@ import {
   type StackEv,
 } from "./stack.ts";
 import { I } from "./icons.tsx";
+import { FoldRow } from "./DecisionLook.tsx";
 
 /** A number key (1–9) for the open card (App.tsx sends it; Dock.tsx exports the same name). */
 const DOCK_KEY = "taskdesk:dock-key";
@@ -202,13 +203,25 @@ function StackDockView({ task, stack, onClose }: StackDockProps) {
   };
 
   /** A question or instructions on the card or one of its options: it goes to the agent, and the person goes on with
-   *  the next card; this one comes back with the answer (web/stack.ts queueOf). */
+   *  the next card; a question comes back with the answer (web/stack.ts queueOf). Instructions on the whole card the
+   *  server decides it with (`decided`, Skip with the text as its note): like a pick, with Undo. */
   const ask = async (asked: StackCard, text: string, index?: number) => {
     const wasWaiting = waitingCard(asked);
     setError(null);
     try {
       const res = await api.stackAsk(task.id, stack.id, asked.id, text, index);
       syncFromPayload(res);
+      if (res.decided) {
+        record(tr("Decided {card}: {label}", { card: asked.id, label: tr("Instructions only") }), async () => {
+          const u = await api.stackUndo(task.id, stack.id, asked.id);
+          syncFromPayload(u);
+          setAt(null);
+          setPin(asked.id);
+        });
+        setInfo(null);
+        if (lastShown.current === asked.id) advanceTo(nextAfter(res.stack ?? effectiveStack, [], asked.id));
+        return true;
+      }
       if (lastShown.current !== asked.id) return true;
       const next = wasWaiting ? nextAfter(effectiveStack, [], asked.id) : null;
       if (next && next !== asked.id) {
@@ -806,20 +819,23 @@ export function StackRow({ stack }: { stack: StackEv }) {
     });
   };
   return (
-    <div className={`stack-row${open ? " open" : ""}`} data-ev={stack.id}>
-      {/* design-lint: allow a whole line that opens, like the folded past cards */}
-      <button type="button" className="stack-row-line" onClick={toggle} aria-expanded={open} data-tip={open ? tr("Fold the card") : tr("Show the whole card")}>
-        <span className="card-icon">
-          <I.listView />
-        </span>
-        <span className="stack-row-title">
-          {tr("Decisions")} · {stack.title}
-        </span>
-        <span className="stack-row-counts">{stack.closed ? `${stackLine(stack)} · ${stack.closed}` : stackLine(stack)}</span>
-        <span className={`chev${open ? " open" : ""}`}>
-          <I.chevron />
-        </span>
-      </button>
+    <div className={`stack-row${open ? " open" : " card-fold"}`} data-ev={stack.id}>
+      {open ? (
+        // design-lint: allow the open stack's head folds it again, like an open past card's head
+        <button type="button" className="stack-row-line" onClick={toggle} aria-expanded data-tip={tr("Fold the card")}>
+          <span className="card-icon">
+            <I.listView />
+          </span>
+          <span className="stack-row-title">
+            {tr("Decisions")} · {stack.title}
+          </span>
+          <span className="chev open">
+            <I.chevron />
+          </span>
+        </button>
+      ) : (
+        <FoldRow icon={<I.listView />} title={`${tr("Decisions")} · ${stack.title}`} answer={stack.closed ? `${stackLine(stack)} · ${stack.closed}` : stackLine(stack)} onOpen={toggle} />
+      )}
       {open && (selected ? <PastStackCard stack={stack} card={selected} onBack={() => setSelectedId(null)} onGo={(id) => setSelectedId(id)} /> : <Overview stack={stack} onGo={(id) => setSelectedId(id)} allowWithdrawn />)}
     </div>
   );

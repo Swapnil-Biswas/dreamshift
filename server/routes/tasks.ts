@@ -1,7 +1,7 @@
 import { metrics } from '../goaltypes.ts';
 import { changeMetric, trackingJob } from '../botgoal.ts';
 // Tasks: the list, a new task, and everything done to one task (reply, cards, model, place, archive, terminals, …).
-import { closeStack, flushStackNow, pickCard, stackSnapshotOf, undoCard } from '../stackflow.ts';
+import { closeStack, flushStackNow, stacksOf, pickCard, stackSnapshotOf, undoCard } from '../stackflow.ts';
 import path from 'node:path';
 import { claudeOptions, parseTraits, triggerDetail, type OptionDescriptor, type Traits } from '../../web/modeloptions.ts';
 import { projectChats } from '../projectcontext.ts';
@@ -25,14 +25,15 @@ import { listAccounts } from '../accounts.ts';
 import { folders, gitInfoAs } from './system.ts';
 import { FileError, allFiles, changesOf, grepFiles, readPath, writePath } from '../taskfiles.ts';
 import { jobZone, personZone, timeLabel, zoneOrNull } from '../cronzone.ts';
-import { askSmall, nextCron, stateFileOf, cancelQueued, runJobNow, sendNow, setTaskRouteMode, forkAt, laterTitle, renameForLater, rewind, rewindPreview, retryVoiceMessage, cancelVoiceMessage, goOnAfterMove, send, startHeld, stop, takeUnread, isRunning, summarize, transcript, unseenConversation, HANDOVER_CHARS, backOf } from '../runner.ts';
+import { askSmall, nextCron, cancelQueued, runJobNow, sendNow, setTaskRouteMode, forkAt, laterTitle, renameForLater, rewind, rewindPreview, retryVoiceMessage, cancelVoiceMessage, goOnAfterMove, send, startHeld, stop, takeUnread, isRunning, summarize, transcript, unseenConversation, HANDOVER_CHARS, backOf } from '../runner.ts';
 import { ownerName } from '../tools.ts';
 import { baseIdOf, elsewhereProblem, engineOf, getProvider, runsElsewhere, inferProvider, listProviders, providerModels, providerStatus, label as modelLabel } from '../providers.ts';
 import { hubName, isServer } from '../mode.ts';
 import { can as engineCan, unsupported } from '../engines.ts';
 import { autoStart, defaultProvider, looksReady, subscriptionOf } from '../modelready.ts';
 import { afterCardCommand, explainText, withNote } from '../asks.ts';
-import { askOnCard } from '../cardqaflow.ts';
+import { askOnCard, stackTextAsks } from '../cardqaflow.ts';
+import { SKIP, waiting } from '../stack.ts';
 import { approveCardCommand, autoBy, log as logMac, macAuto, setMacAuto, setMacNotify } from '../macchannel.ts';
 import { addEvent, copyEvents, createTask, eventsPage, eventsSince, eventsVersion, getEvents, getTask, listTasks, tasksFor, tasksVersion, patchEvent, updateTask, deleteTask, type ChatEvent, type Command, type CreatedBy, type Task } from '../store.ts';
 import { isEmoji, toggleReaction, reactTarget } from '../../web/reactions.ts';
@@ -894,7 +895,7 @@ async function answerProposal(ctx: Ctx, task: Task, card: AskEv, choice: string,
     if (jobs.length && !can(ctx, into, 'schedule')) return { status: 403, body: { error: deniedMessage(into, 'schedule') } };
     for (const job of jobs) {
       if (existing.some((j) => j.id === job.id)) return { status: 409, body: { error: 'These chats have a schedule with the same ID. Keep them separate.' } };
-      if (existing.some((j) => j.cron === job.cron)) return { status: 409, body: { error: `Both chats have a schedule at ${job.cron}. Change one of the times first.` } };
+      if (existing.some((j) => normalizeCron(j.cron) === normalizeCron(job.cron))) return { status: 409, body: { error: `Both chats have a schedule at ${job.cron}. Change one of the times first.` } };
     }
     patchEvent(task.id, card.id, { answered: true });
     // This task hands over and is archived with its chat and side chats; the other one goes on with both.
@@ -1497,6 +1498,20 @@ export function register(router: Router) {
           const index = body.index === undefined || body.index === null || body.index === '' ? undefined : Number(body.index);
           const text = typeof body.text === 'string' ? body.text.slice(0, 2000) : undefined;
           const target = action === 'stack-ask' ? { stack: String(body.stack ?? ''), card: String(body.card ?? ''), index } : { cardId: String(body.cardId ?? ''), index };
+          // Text on a whole stack card that still waits ("Question or instructions"): a decision or an instruction
+          // ("Yes, follow your recommendation") decides the card like Skip with a note, read in any language by the
+          // small model (`stackTextAsks`); only a question back keeps it open for the agent's answer.
+          const typed = action === 'stack-ask' && index === undefined && !task.incognito ? (text ?? '').trim() : '';
+          if (typed) {
+            const stackId = String(body.stack ?? '');
+            const ev = stacksOf(task.id).find((e) => e.id === stackId && !e.closed);
+            const card = ev?.cards.find((c) => c.id === String(body.card ?? ''));
+            if (card && waiting(card) && !(await stackTextAsks(card, typed, (system, prompt) => askSmall(system, prompt, task)))) {
+              const r = pickCard(task.id, stackId, { card: card.id, option: SKIP, rev: card.rev, note: typed, ...(person ? { by: person } : {}) });
+              if (r.ok && (task.status === 'archived' || task.remindAt)) updateTask(task.id, { status: task.status === 'archived' ? 'input' : task.status, remindAt: null });
+              return r.ok ? json(res, 200, { ...r, decided: true }) : json(res, r.status, r);
+            }
+          }
           const asked = task.incognito ? null : askOnCard(task.id, target, text, who, person);
           if (!asked) {
             // Incognito (no taskdesk tools) and old cards: the plain Explain message, answered in the chat.
@@ -2066,23 +2081,13 @@ export function register(router: Router) {
           const there = into.workflow?.jobs ?? [];
           const cron = normalizeCron(job.cron);
           if (there.some((j) => normalizeCron(j.cron) === cron)) return json(res, 409, { error: `${into.bot?.name ?? into.title} already has a job at ${cron}. Change one of the times first.` });
-          // Its state file (statePath) moves with it, so the routine goes on where it was.
-          // Multiplayer: the file is in the owner's home, so the move runs as the owner (this service may not write there).
-          const from = stateFileOf(task, job.id, job.stateTaskId);
-          // Same folder as now (the old ~/.claude one or ~/.taskdesk), so the folder exists and stateFileOf finds it.
-          const to = path.join(path.dirname(from), path.basename(stateFileOf(into, job.id)));
-          const owner = isMultiplayer() && task.owner ? getPerson(task.owner) : null;
-          try {
-            if (owner) {
-              const q = (x: string) => `'${x.replace(/'/g, `'\\''`)}'`;
-              runAs(owner, 'pty', ['-c', `test -f ${q(from)} && mv -n -- ${q(from)} ${q(to)}; true`], { cwd: personHome(owner) }).stdin?.end();
-            } else if (fs.existsSync(from)) fs.renameSync(from, to);
-          } catch (e) {
-            console.error(`[move-job] state file: ${(e as Error).message}`);
-          }
+          // As in a chat merge, keep the original file, including after a second move.
+          // The file lives in the owner's home, so its task ID only works within that home.
+          if (isMultiplayer() && task.owner !== into.owner) return json(res, 409, { error: 'A schedule can only move between chats with the same owner.' });
+          const stateTaskId = job.stateTaskId ?? task.id;
           // A paused job stays paused (and keeps its failures): its next run was not moved on while it was paused, so
           // unpausing here would run it at once on the other account, before the person looked at it (resume-job).
-          updateTask(into.id, { workflow: { jobs: [...there, { ...job, cron, stateTaskId: undefined, ...(job.paused ? {} : { paused: null, failures: 0 }) }] } });
+          updateTask(into.id, { workflow: { jobs: [...there, { ...job, cron, stateTaskId, ...(job.paused ? {} : { paused: null, failures: 0 }) }] } });
           const left = jobs.filter((j) => j.id !== job.id);
           updateTask(task.id, { workflow: left.length ? { jobs: left } : null });
           const name = job.title || job.cron;

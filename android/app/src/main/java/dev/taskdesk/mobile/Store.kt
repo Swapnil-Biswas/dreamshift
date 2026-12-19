@@ -808,6 +808,7 @@ class Store(app: Application) : AndroidViewModel(app) {
             val m = runCatching { api.me() }.getOrNull() ?: return@launch
             if (!isActive || pairing.value != p || me.value != null) return@launch
             me.value = m
+            dev.taskdesk.mobile.ui.PlaceHost.server = m.multiplayer
             cache.saveMe(m)
             savedMe.value = m
             readTeam(api)
@@ -1120,7 +1121,7 @@ class Store(app: Application) : AndroidViewModel(app) {
 
     fun loadMe() {
         val p = pairing.value ?: return
-        viewModelScope.launch { runCatching { me.value = Api(p).me() } }
+        viewModelScope.launch { runCatching { me.value = Api(p).me().also { dev.taskdesk.mobile.ui.PlaceHost.server = it.multiplayer } } }
     }
 
     /** True while Refresh asks the server for new numbers (the button shows it). */
@@ -1556,9 +1557,9 @@ class Store(app: Application) : AndroidViewModel(app) {
 
     /** A question on a decision stack's card (`index` null: the whole card): the agent answers into the card, which
      *  waits at the end of the queue meanwhile (Stacks.queue). `done` receives `(ok, error)`. */
-    fun stackAsk(id: String, stack: ChatEvent, card: dev.taskdesk.mobile.api.StackCard, text: String, index: Int?, done: (Boolean, String?) -> Unit = { _, _ -> }) {
-        if (offline.value) { done(false, tr("Offline: view only.")); return }
-        val p = pairing.value ?: run { done(false, tr("Did not go through.")); return }
+    fun stackAsk(id: String, stack: ChatEvent, card: dev.taskdesk.mobile.api.StackCard, text: String, index: Int?, done: (Boolean, String?, Boolean) -> Unit = { _, _, _ -> }) {
+        if (offline.value) { done(false, tr("Offline: view only."), false); return }
+        val p = pairing.value ?: run { done(false, tr("Did not go through."), false); return }
         val body = buildMap<String, Any?> {
             put("stack", stack.id); put("card", card.id); put("text", text.trim())
             if (index != null) put("index", index)
@@ -1567,14 +1568,14 @@ class Store(app: Application) : AndroidViewModel(app) {
             try {
                 val (code, reply) = Api(p).stackAction(id, "stack-ask", body)
                 patchStackLocal(id, stack.id, reply)
-                if (code == 409) done(false, reply.error ?: tr("Did not go through."))
+                if (code == 409) done(false, reply.error ?: tr("Did not go through."), false)
                 else {
-                    done(true, null)
+                    done(true, null, reply.decided == true)
                     if (reply.stack == null) refreshNow()
                 }
             } catch (e: Exception) {
                 if (e !is ApiException) ErrorLog.add("stack-ask failed", e)
-                done(false, e.message ?: tr("Did not go through."))
+                done(false, e.message ?: tr("Did not go through."), false)
             }
         }
     }
@@ -1884,13 +1885,15 @@ class Store(app: Application) : AndroidViewModel(app) {
 
     /** Next steps of the done card: "here" ones go on in this task; each "new" one starts its own task. This task stays
      *  open (also when every pick was a new task): Archive stays its own click, as on the web and the iPhone. */
-    fun next(card: ChatEvent, indices: List<Int>) {
+    /** Starts next steps of a done card; `note` (the reply box's text for the card) goes along to the agent. */
+    fun next(card: ChatEvent, indices: List<Int>, note: String = "") {
         val id = openTask.value ?: return
         val steps = card.nextSteps.orEmpty()
         val picks = indices.filter { it in steps.indices && !steps[it].isRemind }
         if (picks.isEmpty()) return
         val allNew = picks.all { steps[it].kind == "new" }
-        val body: Map<String, Any?> = if (picks.size == 1) mapOf("index" to picks[0]) else mapOf("indices" to picks)
+        val body: Map<String, Any?> = (if (picks.size == 1) mapOf("index" to picks[0]) else mapOf("indices" to picks)) +
+            (if (note.isNotBlank()) mapOf("note" to note) else emptyMap())
         action(id, "next", body) { decided(id, if (allNew) tr("Started as a new chat") else tr("Sent")) }
     }
 

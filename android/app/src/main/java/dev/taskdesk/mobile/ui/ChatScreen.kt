@@ -433,6 +433,7 @@ fun ChatScreen(
             restoreDraft = { text -> if (text.isNotEmpty()) draft = if (draft.isBlank()) text else "$text\n$draft" },
             point = { t -> cardTarget = t },
             putDraft = { text -> draft = text },
+            typing = { draft.isNotBlank() },
         )
     }
     // The target goes with its card (a stack, a question card): another card at the end of the chat (or none) takes it away.
@@ -621,6 +622,7 @@ fun ChatScreen(
             cards.stackToast,
             pickNote = { c, i, note -> dev.taskdesk.mobile.KeyHints.tapped(ctx, "option"); cards.pickNote(c, i, note) },
             skip = cards.skip,
+            dictate = { wav, done -> reply.dictate(wav, done) },
         )
     }
     // One instance for as long as openCards stays: a new one on each recomposition made StackDockCard recompose with it.
@@ -837,7 +839,9 @@ fun ChatScreen(
                         // A card's target: the text goes to the card, not as a message; a refusal puts it back in the box.
                         cardTarget?.let { t ->
                             val text = draft.trim()
-                            if (text.isNotEmpty()) {
+                            // The card takes nothing this time: the text goes on below as a plain message.
+                            if (text.isNotEmpty() && t.asMessage()) cardTarget = null
+                            else if (text.isNotEmpty()) {
                                 draft = ""
                                 t.send(text) { ok ->
                                     // A card may point the box somewhere new while it takes the text (a form moves on to its
@@ -1049,11 +1053,11 @@ fun ChatScreen(
                     approvals?.let { a -> item(key = "approvals") { a() } }
                     dockCard?.let { c ->
                         item(key = "open-" + c.id) {
-                            if (folded) FoldedOpenCard(Cards.foldLineText(c)) { cardFold = null; cardOpened = c.id; cardOpenedAt = sentAfter }
+                            if (folded) FoldedOpenCard(c) { cardFold = null; cardOpened = c.id; cardOpenedAt = sentAfter }
                             else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 MediaList(Media.of(c))
                                 when (c.kind) {
-                                    "done" -> OpenDoneCard(c, openCards)
+                                    "done" -> OpenDoneCard(c, openCards, composerLink)
                                     "stack" -> StackDockCard(c, stackActions, composerLink)
                                     else -> OpenAskCard(c, openCards, if (canRun) { index ->
                                         val cmd = c.commands.orEmpty()[index]
@@ -1424,7 +1428,8 @@ private fun ChatOverflowMenu(
                 val here = pl.id == ChatMenu.current(task)
                 DropdownMenuItem(
                     text = { Text(pl.name) },
-                    leadingIcon = { if (here) Icon(Icons.Filled.Check, tr("Current")) else Spacer(Modifier.size(24.dp)) },
+                    leadingIcon = { PlaceIcon(pl) },
+                    trailingIcon = if (here) ({ Icon(Icons.Filled.Check, tr("Current"), Modifier.size(IconSize.row)) }) else null,
                     enabled = !offline,
                     onClick = { onDismiss(); if (!here) actions.act("place", mapOf("place" to pl.id)) {} },
                 )

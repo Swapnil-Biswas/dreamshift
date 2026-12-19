@@ -42,6 +42,7 @@ import { deriveWatch, parseWatch, type CardWatch, type DerivedWatch } from './ca
 import { askBeforeAnswer, cardNeedsText, closableAsks, questionOnlyDone, closeAsk, openAsks, orchestrate, placeMedia, send } from './runner.ts';
 import { jobConnectors } from './schedgate.ts';
 import { addJob, checkCron, normalizeCron } from './addjob.ts';
+import { metrics } from './goaltypes.ts';
 import { workText } from './worklist.ts';
 import { can, deniedMessage, isAdmin, personHome } from './authz.ts';
 import { proposeSplit } from './streams.ts';
@@ -181,6 +182,7 @@ async function api(): Promise<Router> {
     import('./routes/clipboard.ts'),
     import('./routes/settings.ts'),
     import('./routes/mac.ts'),
+    import('./routes/connectorcatalog.ts'),
     import('./routes/connectors.ts'),
     import('./routes/logins.ts'),
     import('./routes/browser.ts'),
@@ -738,7 +740,11 @@ function dreamshiftToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef
       },
       async (args) => {
         // Calling it again with the same cron updates that job: fields not given keep their current values.
-        const old = getTask(taskId)?.workflow?.jobs.find((j) => normalizeCron(j.cron) === normalizeCron(args.cron));
+        // Match addJob: a goal check at the same time is a separate job.
+        const task = getTask(taskId);
+        const goalIds = new Set(metrics(task?.bot).map((g) => g.id));
+        const cron = normalizeCron(args.cron);
+        const old = task?.workflow?.jobs.find((j) => !goalIds.has(j.id) && normalizeCron(j.cron) === cron);
         const gate = args.gate !== undefined ? args.gate.trim() || undefined : old?.gate;
         const c = checkCron(args.cron, gate);
         if (!c.ok && c.why === 'invalid') return text('Invalid cron. Use 5 fields: minute hour day-of-month month day-of-week.', true);
@@ -1509,7 +1515,7 @@ const stackCard = z.object({
 export function decisionsTool(taskId: string, n: string): ToolDef {
   return def(
     'decisions',
-    `A decision stack: put MANY prepared decisions (3 or more independent ones, e.g. a round of PRs, a pile of mails to sort) up at once instead of one ask_user card each. ${n} goes through them with 1-9 and never waits for you; each answer reaches you as a message ("[Decision stack …]") a few seconds after the pick, also while you work, so start on it at once (workers for independent ones) and do NOT end your turn just to wait. Prepare every card fully first (crosscheck, recommendation first, its context in plain words with the risks). Later calls change the same stack: update cards (a decision changes another, master moved), withdraw ones that no longer apply, reorder, and set status per decided card (running, done, failed; back with a note when it needs ${n} again). Call it with no arguments to read the stack's state (after a restart, a compaction or a switch of model): a decided, running or failed card shows the chosen option with its description and reply word for word, the text you act on. An ask_user card still shows in front of the stack. report_done is refused while cards wait or run. ${n} can send a question or instructions on a card or one of its options: it comes as a message ("[Dreamshift: … asked this on the stack card …]"); answer it with card_answer, it shows inside the card, and when it asks for a change, update the card (it waits for ${n} again). Text ${n} types before picking an option or Skip comes with that answer as its note.`,
+    `A decision stack: put MANY prepared decisions (3 or more independent ones, e.g. a round of PRs, a pile of mails to sort) up at once instead of one ask_user card each. ${n} goes through them with 1-9 and never waits for you; each answer reaches you as a message ("[Decision stack …]") a few seconds after the pick, also while you work, so start on it at once (workers for independent ones) and do NOT end your turn just to wait. Prepare every card fully first (crosscheck, recommendation first, its context in plain words with the risks). Later calls change the same stack: update cards (a decision changes another, master moved), withdraw ones that no longer apply, reorder, and set status per decided card (running, done, failed; back with a note when it needs ${n} again). Call it with no arguments to read the stack's state (after a restart, a compaction or a switch of model): a decided, running or failed card shows the chosen option with its description and reply word for word, the text you act on. An ask_user card still shows in front of the stack. report_done is refused while cards wait or run. ${n} can send a question on a card or one of its options: it comes as a message ("[Dreamshift: … asked this on the stack card …]"); answer it with card_answer, it shows inside the card, and when it asks for a change, update the card (it waits for ${n} again). Text ${n} types before picking an option or Skip comes with that answer as its note; instructions typed on a card alone decide it ("Instructions only", the note says what to do).`,
     {
       title: z.string().optional().describe('The stack\'s name, e.g. "PR round 2" (when you start one).'),
       fresh: z.boolean().optional().describe('Start a new stack even though one is open (the open one stays).'),

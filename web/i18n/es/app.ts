@@ -327,6 +327,9 @@ export const ES_APP: Record<string, string> = {
   "Show or hide Bots for you": "Mostrar u ocultar Bots para ti",
   "Voice input: off": "Entrada de voz: desactivada",
   "Agents may use the clipboard": "Los agentes pueden usar el portapapeles",
+  "Start at sign-in": "Abrir al iniciar sesión",
+  "Could not change it. Try again.": "No se pudo cambiar. Inténtalo de nuevo.",
+  "Dreamshift opens by itself when you sign in to this computer, so your agents keep working; this computer": "Dreamshift se abre solo cuando inicias sesión en este ordenador, para que tus agentes sigan trabajando; este ordenador",
   "Agents may use the clipboard: off": "Los agentes pueden usar el portapapeles: desactivado",
   "Agents may use the clipboard: on": "Los agentes pueden usar el portapapeles: activado",
   "Agents put text into your clipboard on the device you use, for you": "Los agentes ponen texto en el portapapeles del dispositivo que usas, para ti",
@@ -841,4 +844,7 @@ export const ES_APP: Record<string, string> = {
   "Account & billing": "Cuenta y facturación",
   "Manage billing, backups and security": "Gestiona la facturación, las copias de seguridad y la seguridad",
   "New Folder": "Nueva carpeta",
+  // Connectors: ⌘K "Connect a service…" (App.tsx).
+  "Connect a service…": "Conectar un servicio…",
+  "Search the whole catalog: Dreamshift's setups, your team's and the MCP registries": "Buscar en todo el catálogo: las configuraciones de Dreamshift, las de tu equipo y los registros MCP",
 };

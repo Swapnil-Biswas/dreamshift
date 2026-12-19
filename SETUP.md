@@ -161,7 +161,7 @@ Building it with your own Apple team, step by step (free or paid, push optional)
    - To set these once: put the `KEY=value` lines (`TASKDESK_BUNDLE_ID`, `TASKDESK_PAIR`, `TASKDESK_TEAM`, `TASKDESK_DEVICE`, `TASKDESK_PUSH`) into `~/.taskdesk/mobile.env`. `TASKDESK_PUSH=off` builds without push at once (default `auto`: with push, else without). The environment wins over the file. With a custom bundle id, push notifications on the server need `TASKDESK_APNS_TOPIC=<that id>`.
 3. Another iPhone, or pair again: make a phone code (Settings › Environments › Add › Add phone, or `⇧I`) and scan it on the app's pairing screen (or with the Camera app). A code is good for one phone for 30 minutes; never share it before it is used.
 
-Dictation (the mic button): the server makes the text (a cloud key, or a local model that fits: `WITH_DICTATION=1` builds whisper.cpp), then the AI clean-up. While you speak, the text box shows a quick preview from the iPhone's own speech recognizer (Settings › Voice › Live text: German + English, German or English; with German + English, English goes to Apple's speech server). The final text replaces it; when Dreamshift cannot transcribe, the preview stays. Send during dictation waits for the final text.
+Dictation (the mic button): the server makes the text (a cloud key, or a local model that fits: `WITH_DICTATION=1` builds whisper.cpp), then the AI clean-up. While you speak, the text box shows a quick preview from the iPhone's own speech recognizer (Settings › Voice › Live text: German + English, German, English, Spanish or French; with German + English, English goes to Apple's speech server). The final text replaces it; when Dreamshift cannot transcribe, the preview stays. Send during dictation waits for the final text.
 
 With a free Apple ID the app runs for 7 days; then run `pnpm mobile:install` again. To update the app: `git pull`, then `pnpm mobile:install`. The app polls while it is open.
 
@@ -249,7 +249,8 @@ beta and stable release `vX.Y.Z…` and, under fixed names, on the release `desk
   or [Taskdesk-aarch64.AppImage](https://github.com/dreamshiftdev/dreamshift/releases/download/desktop/Taskdesk-aarch64.AppImage).
   Put it where it stays (for example `~/Applications`), `chmod +x` it and start it. On its first start it adds itself
   to the app menu (`~/.local/share/applications/taskdesk.desktop`, with the icon and the `taskdesk://` handler) and to
-  the sign-in start (`~/.config/autostart/taskdesk.desktop`); both follow the file when you move it. It needs FUSE
+  the sign-in start (`~/.config/autostart/taskdesk.desktop`); both follow the file when you move it. Settings › App ›
+  Start at sign-in turns the sign-in start off and on again (on the Mac and Windows too). It needs FUSE
   (`fuse3` or `libfuse2`, there on most desktops). Where the system forbids unprivileged user namespaces (Ubuntu 24.04+)
   it starts without Chromium's sandbox, since an AppImage cannot carry the setuid helper; the .deb/.rpm keep it.
   Its files exist only while it runs: Claude Code's hooks, status line and connectors and the `taskdesk` command go

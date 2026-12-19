@@ -329,8 +329,20 @@ struct CardTarget {
     /// This target: a send that points the box at the next field must not lose the new target (the reply box only
     /// takes away the one it sent to).
     var token = UUID()
-    /// Sends the typed text; false keeps it in the reply box (the card shows why).
-    let send: @MainActor (String) async -> Bool
+    /// Sends the typed text: `.kept` keeps it in the reply box (the card shows why); `.message`: the card takes nothing,
+    /// the text goes out as a plain message (a done card's question or instructions with no step ticked; web
+    /// cardtarget.ts `"message"`).
+    let send: @MainActor (String) async -> CardSent
+}
+
+/// What a card did with the reply box's text (CardTarget.send).
+enum CardSent: Equatable {
+    /// Refused: the text stays in the box.
+    case kept
+    /// The card took it.
+    case taken
+    /// The card took nothing: the reply box sends it as a normal message.
+    case message
 }
 
 /// The stack's card that waits now, the last thing in the chat (web Stack.tsx StackDock). One look for every card: the
@@ -343,7 +355,8 @@ struct StackDockCard: View {
     let pick: (StackCard, Int, String?, [Int]) async throws -> StackPickOutcome
     let undo: (StackCard) async throws -> String
     /// A question on a card (the text; the option's index, nil for the whole card): the agent answers into the card.
-    let ask: (StackCard, String, Int?) async throws -> Void
+    /// True: the server read the text as instructions and decided the card with it (like a pick).
+    let ask: (StackCard, String, Int?) async throws -> Bool
     /// Flush queued picks inside the 5 s grace window immediately (`stack-flush`).
     var flush: () async throws -> Void = {}
     /// Close the stack without deciding the rest (optimistic: leaves the dock at once, rolls back on refusal).
@@ -714,8 +727,8 @@ struct StackDockCard: View {
         if monitorMode {
             let all = cards
             setTarget(CardTarget(label: tr("Question on the stack · {title}", ["title": event.title ?? ""]), card: key(nil)) { text in
-                guard let last = all.last(where: { $0.state != "withdrawn" }) else { return false }
-                return await askNow(last, text, nil)
+                guard let last = all.last(where: { $0.state != "withdrawn" }) else { return .kept }
+                return await askNow(last, text, nil) ? .taken : .kept
             })
             return
         }
@@ -726,7 +739,7 @@ struct StackDockCard: View {
         } else {
             label = tr("Question or instructions · {card}", ["card": c.id])
         }
-        setTarget(CardTarget(label: label, card: key(c.id)) { text in await askNow(c, text, k) })
+        setTarget(CardTarget(label: label, card: key(c.id)) { text in await askNow(c, text, k) ? .taken : .kept })
     }
 
     /// A question or instructions on the card or one of its options: it goes to the agent, and the person goes on with
@@ -736,8 +749,13 @@ struct StackDockCard: View {
         let askedId = c.id
         error = nil
         do {
-            try await ask(c, text, index)
+            let decided = try await ask(c, text, index)
             guard card?.id == askedId else { return true }
+            if decided {
+                info = nil
+                withAnimation(motion) { advanceTo(Stacks.next(cards, skipped: [], from: askedId)) }
+                return true
+            }
             let next = wasWaiting ? Stacks.next(cards, skipped: [], from: askedId) : nil
             if let next, next != askedId {
                 info = (askedId, tr("The agent’s reply will appear on the card."))
@@ -1036,8 +1054,8 @@ private struct PastStackCard: View {
     }
 }
 
-/// Where the stack stays in the chat once finished or closed: one line with the counts; a tap shows every card and lets
-/// the person inspect each card in full.
+/// Where the stack stays in the chat once finished or closed: one FoldRow with the counts; a tap shows every card and
+/// lets the person inspect each card in full.
 struct StackRow: View {
     let event: ChatEvent
     @State private var open = false
@@ -1046,34 +1064,41 @@ struct StackRow: View {
     private var motion: Animation? { animateLocally ? Motion.tap : nil }
     private var cards: [StackCard] { event.cards ?? [] }
     private var selected: StackCard? { selectedId.flatMap { id in cards.first { $0.id == id } } }
+    private var countsLine: String {
+        Stacks.shownLine(cards) + ((event.closed ?? "").isEmpty ? "" : " · " + (event.closed ?? ""))
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button {
-                withAnimation(motion) {
-                    if open { selectedId = nil }
-                    open.toggle()
+        if open {
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    withAnimation(motion) { selectedId = nil; open = false }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(tr("Decisions") + " · " + (event.title ?? "")).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(countsLine).font(.caption).foregroundStyle(Palette.inkFaint).lineLimit(1)
+                        Image(systemName: "chevron.up").font(.caption2.weight(.semibold)).foregroundStyle(Palette.inkFaint)
+                    }
+                    .contentShape(Rectangle())
                 }
-            } label: {
-                HStack(spacing: 8) {
-                    Text(tr("Decisions") + " · " + (event.title ?? "")).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text(Stacks.shownLine(cards) + ((event.closed ?? "").isEmpty ? "" : " · " + (event.closed ?? ""))).font(.caption).foregroundStyle(Palette.inkFaint).lineLimit(1)
-                    Image(systemName: open ? "chevron.up" : "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(Palette.inkFaint)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).foregroundStyle(Palette.ink)
-            if open {
+                .buttonStyle(.plain).foregroundStyle(Palette.ink)
+                .accessibilityLabel(tr("Fold the card"))
                 if let card = selected {
                     PastStackCard(cards: cards, card: card, onBack: { selectedId = nil }, onGo: { selectedId = $0 })
                 } else {
                     StackOverview(cards: cards, onGo: { id in withAnimation(motion) { selectedId = id } }, allowWithdrawn: true)
                 }
             }
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .background(Palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
+        } else {
+            // Folded: the one row of every folded card (FoldRow), the stack's list icon, its title and the counts.
+            FoldRow(icon: .symbol("list.bullet"), title: tr("Decisions") + " · " + (event.title ?? ""), answer: countsLine) {
+                withAnimation(motion) { open = true }
+            }
         }
-        .padding(.horizontal, 12).padding(.vertical, 9)
-        .background(Palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
     }
 }
 
