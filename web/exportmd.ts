@@ -5,7 +5,7 @@ import { toItems, type Ev } from './chatitems.ts';
 import { splitCite } from './cite.ts';
 import { cardAnswers, doneAnswers, type CardAnswer, type DoneAnswer } from './dock.ts';
 import { splitAttachments } from './imagerefs.ts';
-import { pagesOf, readAnswers, type PageState } from './multiask.ts';
+import { pagesOf } from './multiask.ts';
 import { splitPicks } from './picker.ts';
 import { splitQuote } from './quote.ts';
 
@@ -85,36 +85,21 @@ function closeFence(text: string): string {
   return open && !close?.startsWith(open) ? `${text}\n${open}` : text;
 }
 
-function formatOptions(options: Ev<'ask'>['options'], picked: number[] = []): string[] {
-  const lines: string[] = [];
-  options.forEach((o, i) => {
-    if (o.kind === 'remind') return;
-    const label = o.description ? `**${o.label}** — ${o.description}` : o.label;
-    lines.push(`- [${picked.includes(i) ? 'x' : ' '}] ${label}`);
-  });
-  return lines.length ? [lines.join('\n')] : [];
-}
-
-/** A card with several questions: each one under its own heading, with its picks, Other text or Skip. */
-function formatPages(ev: Ev<'ask'>, states: PageState[] | undefined): string[] {
-  const parts: string[] = ev.context?.trim() ? [ev.context.trim()] : [];
-  pagesOf(ev).forEach((page, i) => {
-    const state = states?.[i];
-    parts.push(`### ${i + 1}. ${page.question.replace(/\s+/g, ' ').trim()}`, ...formatOptions(page.options, state?.picked));
-    if (state?.other) parts.push(formatQuote(state.other));
-    if (state?.skipped) parts.push('*Skipped*');
-  });
-  return parts;
-}
-
-function formatAskCard(ev: Ev<'ask'>, answer: CardAnswer | undefined, states: PageState[] | undefined): string[] {
+function formatAskCard(ev: Ev<'ask'>, answer: CardAnswer | undefined): string[] {
   const parts: string[] = [];
-  if (ev.more?.length) parts.push(...formatPages(ev, states));
-  else {
-    if (ev.question.trim()) parts.push(ev.question.trim());
-    if (ev.context?.trim()) parts.push(ev.context.trim());
-    parts.push(...formatOptions(ev.options, answer?.picked));
-  }
+  // A card with several questions lists them all; its answers are in the one message that follows it.
+  pagesOf(ev).forEach((page, n) => {
+    if (page.question.trim()) parts.push(page.question.trim());
+    if (n === 0 && ev.context?.trim()) parts.push(ev.context.trim());
+    const optLines: string[] = [];
+    page.options.forEach((o, i) => {
+      if (o.kind === 'remind') return;
+      const mark = n === 0 && answer?.picked.includes(i) ? 'x' : ' ';
+      const label = o.description ? `**${o.label}** — ${o.description}` : o.label;
+      optLines.push(`- [${mark}] ${label}`);
+    });
+    if (optLines.length) parts.push(optLines.join('\n'));
+  });
   if (ev.approval?.done) parts.push('- [x] Approved with your passkey');
   if (ev.byOrchestrator) parts.push('*Answered by Dreamshift*');
   if (ev.closed) parts.push(`*No longer needed: ${ev.closed}*`);
@@ -147,15 +132,8 @@ export function eventsToMarkdown(
 
   const answers = cardAnswers(events);
   const dones = doneAnswers(events);
-  // Cards with several questions: what each page was answered with, read from the one message Submit sent.
-  const paged: Record<string, PageState[]> = {};
-  for (const ev of events) {
-    if (ev.kind !== 'ask' || !ev.more?.length || !answers[ev.id]) continue;
-    const states = readAnswers(pagesOf(ev), answers[ev.id].text);
-    if (states) paged[ev.id] = states;
-  }
   const picks = new Set([
-    ...Object.entries(answers).filter(([id, a]) => a.picked.length > 0 || paged[id]).map(([, a]) => a.evId),
+    ...Object.values(answers).filter((a) => a.picked.length > 0).map((a) => a.evId),
     ...Object.values(dones).map((a) => a.evId),
   ]);
 
@@ -189,7 +167,7 @@ export function eventsToMarkdown(
         break;
       }
       case 'ask': {
-        const parts = formatAskCard(ev, answers[ev.id], paged[ev.id]);
+        const parts = formatAskCard(ev, answers[ev.id]);
         if (parts.length) sections.push({ kind: 'card', heading: 'Question', parts }); // i18n-ignore: the file's headings, not UI text
         break;
       }

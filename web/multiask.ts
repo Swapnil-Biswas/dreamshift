@@ -40,43 +40,6 @@ export function answerText(pages: AskPage[], states: PageState[]): string {
   return pages.map((p, i) => `${i + 1}. ${strip(p.question)}\n→ ${pageAnswer(p, states[i] ?? emptyPage())}`).join("\n\n");
 }
 
-/** The picks, Other text and Skip of one page's answer (`pageAnswer` read back). */
-function readPage(page: AskPage, text: string): PageState {
-  if (text === "(skipped)") return { picked: [], other: null, skipped: true };
-  const picked: number[] = [];
-  let rest = text;
-  // Picks come first, in the options' order, then Other. The longest reply first: "Send" must not win over "Send; archive".
-  for (;;) {
-    const next = page.options
-      .map((o, i) => ({ i, reply: (o.reply || o.label).trim() }))
-      .filter(({ i, reply }) => reply && i > (picked.at(-1) ?? -1) && (rest === reply || (page.multi && rest.startsWith(`${reply}; `))))
-      .sort((a, b) => b.reply.length - a.reply.length)[0];
-    if (!next) break;
-    picked.push(next.i);
-    rest = rest.slice(next.reply.length + 2);
-    if (!rest) break;
-  }
-  return { picked, other: rest || null, skipped: false };
-}
-
-/** The answers in a message `answerText` made, one state per page; null when the text is anything else (words or
- *  attachments were added), so the caller shows the message itself and nothing the person wrote is lost. */
-export function readAnswers(pages: AskPage[], text: string): PageState[] | null {
-  const t = text.trim();
-  const heads = pages.map((p, i) => `${i ? "\n\n" : ""}${i + 1}. ${strip(p.question)}\n→ `);
-  const states: PageState[] = [];
-  let at = 0;
-  for (const [i, head] of heads.entries()) {
-    if (!t.startsWith(head, at)) return null;
-    const from = at + head.length;
-    const to = i + 1 < heads.length ? t.indexOf(heads[i + 1], from) : t.length;
-    if (to < 0) return null;
-    states.push(readPage(pages[i], t.slice(from, to)));
-    at = to;
-  }
-  return answerText(pages, states) === t ? states : null;
-}
-
 /** The message Submit sends for this card (`answerText`): it repeats the questions, so it holds a "?" but answers the
  *  card; never a side question (dock.ts `sideQuestion`). */
 export function isPagedAnswer(ask: { question: string; options: AskOption[]; more?: AskPage[] }, text: string): boolean {
