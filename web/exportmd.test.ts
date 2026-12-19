@@ -3,6 +3,7 @@ import { validateHeaderValue } from 'node:http';
 import { test } from 'node:test';
 import type { ChatEvent } from './api.ts';
 import { eventsToMarkdown, exportDisposition, exportFileName } from './exportmd.ts';
+import { answerText, pagesOf } from './multiask.ts';
 
 let n = 0;
 const ev = (e: Record<string, unknown>): ChatEvent => ({ id: String(e.id ?? ++n), at: 1000, ...e }) as unknown as ChatEvent;
@@ -102,4 +103,25 @@ test('the chat as Markdown: what the chat shows, without tools, rewound events o
   );
   // An incognito task's folder (its box) stays out.
   assert.ok(!eventsToMarkdown({ title: 'x', cwd: '/home/user', incognito: true }, []).includes('Folder:'));
+});
+
+test('a card with several questions exports every question with its own answer', () => {
+  const ask = {
+    id: 'm1', kind: 'ask', question: 'Which database?', context: 'For the new service.', options: [{ label: 'Postgres' }, { label: 'SQLite' }], links: [], commands: [],
+    more: [
+      { question: 'Which features?', multi: true, options: [{ label: 'Login', description: 'Email' }, { label: 'Search' }, { label: 'Export' }] },
+      { question: 'Deploy where?', options: [{ label: 'Fly' }] },
+    ],
+  };
+  const chat = { title: 'Plan', cwd: '', incognito: false };
+  const card = (marks: string[], other: string[] = [], skipped: string[] = []) =>
+    ['# Plan', '## Question', 'For the new service.', '### 1. Which database?', `- [${marks[0]}] Postgres\n- [ ] SQLite`, '### 2. Which features?', `- [${marks[1]}] **Login** — Email\n- [ ] Search\n- [${marks[1]}] Export`, ...other, '### 3. Deploy where?', '- [ ] Fly', ...skipped].join('\n\n');
+  // Still open: every question is there.
+  assert.equal(eventsToMarkdown(chat, [ev(ask)]), `${card([' ', ' '])}\n`);
+  // Answered: the card shows the picks, so the message that repeats them is left out.
+  const text = answerText(pagesOf(ask as never), [{ picked: [0], other: null, skipped: false }, { picked: [0, 2], other: 'Dark mode', skipped: false }, { picked: [], other: null, skipped: true }]);
+  const reply = (t: string) => ev({ kind: 'user', by: 'person', mode: 'continue', text: t });
+  assert.equal(eventsToMarkdown(chat, [ev({ ...ask, answered: true }), reply(text)]), `${card(['x', 'x'], ['> Dark mode'], ['*Skipped*'])}\n`);
+  // An answer in the person's own words stays a message.
+  assert.ok(eventsToMarkdown(chat, [ev({ ...ask, answered: true }), reply('You decide')]).endsWith('## You\n\nYou decide\n'));
 });

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { answerText, answered, emptyPage, isPagedAnswer, pageAnswer, pagesOf, pickOn, type PageState } from "./multiask.ts";
+import { answerText, answered, emptyPage, isPagedAnswer, pageAnswer, pagesOf, pickOn, readAnswers, type PageState } from "./multiask.ts";
 
 // The same cases run in the phone apps: ios/DreamshiftTests/MultiAskTests.swift and Android's MultiAskTest.
 const cases = JSON.parse(fs.readFileSync(new URL("./multiask.cases.json", import.meta.url), "utf8"));
@@ -41,3 +41,22 @@ for (const c of cases.answers)
     assert.equal(text, c.text);
     assert.equal(isPagedAnswer(cases.ask, text), true);
   });
+
+test("readAnswers: the answer message read back, one state per page", () => {
+  const pages = pagesOf(cases.ask);
+  const states: PageState[] = [
+    { picked: [0], other: null, skipped: false },
+    { picked: [0, 2], other: "Chocolate; dark", skipped: false },
+    { picked: [], other: null, skipped: true },
+  ];
+  const text = answerText(pages, states);
+  assert.deepEqual(readAnswers(pages, text), states);
+  // Anything else is not read, so the caller keeps the message as the person wrote it.
+  assert.equal(readAnswers(pages, "Something else"), null);
+  assert.equal(readAnswers(pages, text.split("\n\n")[0]), null);
+  // The longest reply wins, also when one holds the separator.
+  const send = [{ question: "Then?", options: [{ label: "Send" }, { label: "Send; archive" }], multi: true }];
+  assert.deepEqual(readAnswers(send, "1. Then?\n→ Send; archive"), [{ picked: [1], other: null, skipped: false }]);
+  // A single choice has a pick or Other, never both: text that only starts like an option is Other.
+  assert.deepEqual(readAnswers([{ ...send[0], multi: false }], "1. Then?\n→ Send; later"), [{ picked: [], other: "Send; later", skipped: false }]);
+});
