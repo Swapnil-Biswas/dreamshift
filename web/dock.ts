@@ -41,7 +41,7 @@ export function openDoneOf(events: ChatEvent[]): DoneEv | null {
     const e = events[i];
     if (e.hidden) continue;
     if (movesOn(e)) return null;
-    if (e.kind === 'done') return e.chosen === undefined && !e.chosenMany?.length ? e : null;
+    if (e.kind === 'done') return e.chosen === undefined && !e.chosenMany?.length && !e.closed ? e : null;
   }
   return null;
 }
@@ -145,6 +145,14 @@ export function cardFolded(cardId: string, sent: number, f: CardFold): boolean {
 }
 
 /** What the folded line of the open card says. `t`: the app's translator (Dock.tsx passes useT's). */
+/** Tab and Shift+Tab in a card's form field go to the next or the previous field (#5733): the field's mic sits between
+ *  them in the page, and a letter typed after Tab landed on the mic ran the chat's one-key shortcuts (E archived the
+ *  chat). Null at the ends: there the browser's own Tab order goes on (to Send, or before the form). */
+export function fieldTabTarget(index: number, count: number, back: boolean): number | null {
+  const to = back ? index - 1 : index + 1;
+  return to >= 0 && to < count ? to : null;
+}
+
 export function foldLineText(card: AskEv | DoneEv, t: (k: string, v?: Record<string, string>) => string = (k, v) => k.replace(/\{(\w+)\}/g, (_, n) => v?.[n] ?? '')): string {
   if (card.kind === 'done') return t('Done · {text}', { text: firstLine(card.summary) });
   if (card.proposal?.kind === 'risky-login' || card.proposal?.kind === 'hard-site' || card.proposal?.kind === 'site-blocked') return t('Dreamshift warns · {text}', { text: firstLine(card.question) });
@@ -174,6 +182,11 @@ export function foldLine(card: AskEv | DoneEv, answer?: { picked?: number[]; not
   if (card.closed) return { ...base, answerKey: 'No longer needed' };
   if (card.approval?.done) return { ...base, answerKey: 'Approved' };
   if (card.byOrchestrator) return { ...base, answerKey: 'Answered by Dreamshift' };
+  // Its watch saw the step work and answered it (server/cardwatch.ts, #5735).
+  if (card.watch?.done) return { ...base, answerKey: 'Done by itself' };
+  // A proposal keeps the option the person picked (#5734).
+  const chosen = card.proposal && card.chosen !== undefined ? card.options[card.chosen]?.label : undefined;
+  if (chosen) return { ...base, answer: chosen };
   if (!answer) return base;
   const labels = (answer.picked ?? []).map((i) => card.options[i]?.label).filter((l): l is string => !!l);
   if (labels.length) return { ...base, answer: withNote(labels, answer.note) };

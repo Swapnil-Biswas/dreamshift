@@ -83,7 +83,10 @@ class Store(app: Application) : AndroidViewModel(app) {
     val folders = MutableStateFlow<List<Folder>>(emptyList())
     val places = MutableStateFlow<List<Place>>(emptyList())
     /** The Dreamshift did not answer the last read: the app shows what it has and sends nothing (view only, like the iPhone). */
-    val offline = MutableStateFlow(false)
+    val offline = MutableStateFlow(false).also { f ->
+        // While the service restarts (it said so in its answers) the offline line says so calmly (RestartNotice).
+        viewModelScope.launch { f.collect { RestartNotice.outage(it) } }
+    }
     val tab = MutableStateFlow(Tab.TASKS)
     val me = MutableStateFlow<Me?>(null)
     /** `me` as last saved with the list (ChatCache): the list filters Mine with it until GET /api/me answers. */
@@ -514,7 +517,8 @@ class Store(app: Application) : AndroidViewModel(app) {
             .post("{}".toRequestBody("application/json".toMediaType()))
             .build()
         val final = Api.http.newCall(req).execute().use { r -> Pairing.fromTokenReply(link.control, r.code, r.body?.string().orEmpty()) }
-        MeshNode.ensure(final.mesh!!, null)
+        // Not the current server yet: the join's node hands over to the phone listener's.
+        MeshNode.ensure(final.mesh!!, null, takeOver = true)
         final
     }
 
@@ -614,7 +618,7 @@ class Store(app: Application) : AndroidViewModel(app) {
             ?: currentServer.value?.takeIf { pairing.value?.mesh == link }?.let { cur -> list.indexOfFirst { it.id == cur } }
             ?: -1
         val id = if (idx >= 0) list[idx].id else currentServer.value?.takeIf { pairing.value?.mesh == link } ?: return
-        val label = if (idx >= 0) Servers.labels(list.map { it.saved }).getOrNull(idx) ?: list[idx].name.ifEmpty { list[idx].host }
+        val label = if (idx >= 0) Servers.labels(list.map { it.saved }).getOrNull(idx) ?: list[idx].name.ifEmpty { list[idx].shownHost }
         else pairing.value?.host ?: tr("the server")
         val wasLast = list.size <= 1
         removeServer(id, tellServer = false)
@@ -810,6 +814,7 @@ class Store(app: Application) : AndroidViewModel(app) {
             me.value = m
             dev.taskdesk.mobile.ui.PlaceHost.server = m.multiplayer
             cache.saveMe(m)
+            nameServer(p, m)
             savedMe.value = m
             readTeam(api)
             if (!isActive || pairing.value != p) return@launch
@@ -1121,7 +1126,14 @@ class Store(app: Application) : AndroidViewModel(app) {
 
     fun loadMe() {
         val p = pairing.value ?: return
-        viewModelScope.launch { runCatching { me.value = Api(p).me().also { dev.taskdesk.mobile.ui.PlaceHost.server = it.multiplayer } } }
+        viewModelScope.launch { runCatching { me.value = Api(p).me().also { dev.taskdesk.mobile.ui.PlaceHost.server = it.multiplayer; nameServer(p, it) } } }
+    }
+
+    /** The server's own name (GET /api/me `hub`) becomes its saved name, so the switcher shows it instead of the host. */
+    private fun nameServer(p: Pairing, m: dev.taskdesk.mobile.api.Me) {
+        val hub = m.hub ?: return
+        if (p.isDemo) return
+        if (SavedServers.rename(ctx, Servers.idOf(p), hub)) servers.value = SavedServers.list(ctx)
     }
 
     /** True while Refresh asks the server for new numbers (the button shows it). */
@@ -1228,7 +1240,15 @@ class Store(app: Application) : AndroidViewModel(app) {
     }
 
     /** "Let an agent do it" for a to-do of the To-dos tab (an issue): the to-do stays the person's, a new task does it. */
-    fun issueToAgent(i: Issue, note: String? = null) = handTodo(i.id, mapOf("id" to i.id), note)
+    fun issueToAgent(i: Issue, note: String? = null) {
+        // Waits for: while it waits, an agent starts it by itself once every blocker is done (the server's
+        // `checkWaiting`); a second tap takes that back. No chat opens now.
+        val all = issues.value?.issues
+        if (all != null && IssueRules.blockState(i, IssueRules.byId(all)) == IssueRules.BlockState.WAITING) {
+            return editIssue(i, mapOf("agentWhenReady" to (i.agentWhenReady != true)))
+        }
+        handTodo(i.id, mapOf("id" to i.id), note)
+    }
 
     private fun handTodo(key: String, todo: Map<String, Any?>, note: String?) {
         val p = pairing.value ?: return
@@ -1300,6 +1320,9 @@ class Store(app: Application) : AndroidViewModel(app) {
             if ("due" in fields) n = n.copy(due = fields["due"] as String?)
             @Suppress("UNCHECKED_CAST")
             if ("remind" in fields) n = n.copy(remind = fields["remind"] as? List<Int>)
+            @Suppress("UNCHECKED_CAST")
+            if ("blockedBy" in fields) n = n.copy(blockedBy = (fields["blockedBy"] as? List<String>)?.ifEmpty { null })
+            if ("agentWhenReady" in fields) n = n.copy(agentWhenReady = (fields["agentWhenReady"] == true).takeIf { it })
             n
         }
         viewModelScope.launch {
@@ -1954,8 +1977,9 @@ class Store(app: Application) : AndroidViewModel(app) {
 
     fun archive(id: String) {
         tasks.value.find { it.id == id && it.sideOf != null }?.let { return archiveSide(it) }
-        val wf = tasks.value.firstOrNull { it.id == id }?.hasWorkflow == true
-        action(id, "archive") { decided(id, if (wf) tr("Back in Scheduled") else tr("Archived"), undo = { action(id, "unarchive") }, leave = true) }
+        val t = tasks.value.firstOrNull { it.id == id }
+        val note = if (t?.isStandingBot == true) tr("Back in Bots") else if (t?.hasWorkflow == true) tr("Back in Scheduled") else tr("Archived")
+        action(id, "archive") { decided(id, note, undo = { action(id, "unarchive") }, leave = true) }
     }
 
     fun unarchive(id: String) = action(id, "unarchive") { toast.value = Toast(tr("Back in Active")) }
@@ -2227,7 +2251,7 @@ class Store(app: Application) : AndroidViewModel(app) {
             hidden.value = hidden.value - id
             if (!ok) return@launch
             when (name) {
-                "archive" -> toast.value = Toast(if (t.hasWorkflow) tr("Back in Scheduled") else tr("Archived"), undo = { action(id, "unarchive") })
+                "archive" -> toast.value = Toast(if (t.isStandingBot) tr("Back in Bots") else if (t.hasWorkflow) tr("Back in Scheduled") else tr("Archived"), undo = { action(id, "unarchive") })
                 "remind" -> toast.value = Toast(tr("Reminder set · back {when}", "when" to RemindTimes.text(until)), undo = { action(id, "unremind") })
             }
         }

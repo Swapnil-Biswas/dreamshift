@@ -35,6 +35,7 @@ import { pickName, splitPicks, type PickedShown } from "./picker.ts";
 import { ArtifactCards, artifactsIn, isArtifact, PICK_NOTE_EVENT, PICKED_EVENT, type PickedDetail, type PickNoteDetail } from "./Artifact.tsx";
 import { SHOT_EVENT, type ShotDetail } from "./shot.ts";
 import { I } from "./icons.tsx";
+import { SetupRing } from "./SetupChecklist.tsx";
 import { Badge, Button, Chip, Dialog, Dot, IconButton, Kbd, Select, StatusMark } from "./ui.tsx";
 import { ChatSkeleton } from "./skeletons.tsx";
 import { Button as UiButton } from "./components/ui/button.tsx";
@@ -670,9 +671,18 @@ export function ExplainBtn({ n, keys, what, label, asked, onExplain }: { n: numb
   );
 }
 
+/** The Send bar under a multi-select card's options. It is there from the start (Send greyed out until a tick), so the
+ *  first tick never adds a row and moves the options: a quick second tap still lands on the option it was meant for. */
 export function PicksBar({ count, keys, onSend, onClear, what }: { count: number; keys: boolean; onSend: () => void; onClear: () => void; what: string }) {
   const tr = useT();
-  if (!count) return null;
+  if (!count)
+    return (
+      <div className="picks-bar">
+        <Button variant="primary" size="sm" disabled tip={tr("Pick several, then send them together")}>
+          {tr("Send")}
+        </Button>
+      </div>
+    );
   const sends = what === "options" ? tr("Sends the {n} picked options together", { n: count }) : what === "next steps" ? tr("Sends the {n} picked next steps together", { n: count }) : `Sends the ${count} picked ${what} together`;
   return (
     <div className="picks-bar">
@@ -744,8 +754,9 @@ export function AskCard({
   const tr = useT();
   const [open, setOpen] = useState(false);
   const ran = runs.filter((r) => r?.exitCode === 0).length;
-  // Answered (a written answer, an option) while some of its commands never ran: say so, it is not done.
-  const notRun = ev.answered && !ev.closed ? ev.commands.filter((_, i) => !runs[i] && !ev.mac?.[i]).length : 0;
+  // Answered (a written answer, an option) while some of its commands never ran: say so, it is not done. A card its
+  // watch answered is done: the step worked, however it ran (#5735).
+  const notRun = ev.answered && !ev.closed && !ev.watch?.done ? ev.commands.filter((_, i) => !runs[i] && !ev.mac?.[i]).length : 0;
   if (!open) {
     const line = foldLine(ev, answer);
     const answered = foldAnswerText(line, tr);
@@ -1835,6 +1846,11 @@ export const Chat = memo(function Chat(props: {
   onToggleSidePanel?: () => void;
   /** Server mode: a button for the server browser's live view (⇧B), like on the iPhone; the globe (Chrome next to Dreamshift) stays. */
   onServerBrowser?: () => void;
+  /** The setup chat with its checklist hidden (or on a phone-width window): a "Setup 3/13" button with a progress ring
+   *  in the top bar brings it back (⇧S), like the phone apps' Setup button (SetupChecklist.tsx). */
+  onShowSetup?: () => void;
+  setupDone?: number;
+  setupTotal?: number;
   onSwitchAccount: () => void;
   /** Multiplayer: the task whose agent (or workflow) started this one. */
   parent?: { id: string; title: string };
@@ -3321,6 +3337,19 @@ export const Chat = memo(function Chat(props: {
           )}
         </div>
         <div className="chat-actions">
+          {props.onShowSetup && props.setupTotal !== undefined && (
+            <Button
+              size="sm"
+              className="setup-head-btn"
+              onClick={props.onShowSetup}
+              tip={tr("Show setup checklist · ⇧S")}
+              aria-label={tr("Show setup checklist")}
+            >
+              <SetupRing done={props.setupDone ?? 0} total={props.setupTotal} />
+              <span className="setup-head-label">{tr("Setup")}</span>
+              <span className="setup-head-count">{props.setupDone ?? 0}/{props.setupTotal}</span>
+            </Button>
+          )}
           {props.onServerBrowser && (
             <IconButton className="phone-only" onClick={props.onServerBrowser} label={tr("Server browser")}>
               <I.server />

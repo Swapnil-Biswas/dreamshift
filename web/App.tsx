@@ -1,5 +1,5 @@
 import { PHONE_QUERY, useMedia } from "./useMedia.ts";
-import { applyWebBrand, brandState, parseBrandOverride, readLocalBrand, writeLocalBrand, type Brand, type BrandOverride } from "./brand.ts";
+import { applyWebBrand, brandBeforeKnown, brandState, parseBrandOverride, readLocalBrand, writeLocalBrand, type Brand, type BrandOverride } from "./brand.ts";
 import { BrandReveal } from "./BrandReveal.tsx";
 import { DrawerHead, FrameNav, SideBrand, SideNewChat, SideViews } from "./SideChrome.tsx";
 import { BotDetails, BotTopBento, type BentoViewKind } from "./BotDetails.tsx";
@@ -64,6 +64,7 @@ import { I } from "./icons.tsx";
 import { ROW_WORD_TEXT, nextRunOf, rowKind, rowMark, rowMarkText, rowWord } from "./rowstatus.ts";
 import { BotFace, followBotPointer, startBotRowHover, stopBotPointer, stopBotRowHover, type BotAlert } from "./BotFace.tsx";
 import { ago, duration, folderName } from "./md.tsx";
+import { AwakeStep } from "./AwakeStep.tsx";
 import { agoText, dayMonth } from "./ago.ts";
 import { ServerSecurity } from "./ServerSecurity.tsx";
 import { StartAtSignIn } from "./StartAtSignIn.tsx";
@@ -88,7 +89,8 @@ import type { TermSpec } from "./Terminal.tsx";
 import { ChangesView, FilesView, dropFiles, focusChangeFile, openFilesOf, openInFiles, useOpenFiles } from "./SidePane.tsx";
 import { LocalBrowserList } from "./LocalBrowserList.tsx";
 import { localBrowserKind, localBrowserMoved, localBrowserName, localBrowserTabName, mergeSeen, pageToOpen } from "./localbrowser.ts";
-import { OPEN_FILE_EVENT, chatPath, type OpenFileDetail } from "./filetree.ts";
+import { OPEN_FILE_EVENT, type OpenFileDetail } from "./filetree.ts";
+import { chatPathOf } from "./chatpath.ts";
 import { baseName } from "./sidepane.ts";
 import { RightPanel, useChangeCounts, type LauncherItem, type PanelTab } from "./RightPanel.tsx";
 import { CLOSED, activeTab, closeTab, keepOnly, filePath, hidePanel, instKey, instOf, instanceFor, instId, isNarrow, nextInstance, openTab, panelMode, readAll, reorderTabs, setOne, showPanel, splitKey, toggleTab, toolOf, visibleTabs, writeAll, type PanelTabs, type TabId, type Tool } from "./paneltabs.ts";
@@ -147,7 +149,7 @@ import { NEW_TODO, TODOS_EVENT, YourTodos } from "./Todos.tsx";
 import { DONE_WINDOWS, GROUPINGS, ORDER_FIELDS, TODOS_DISPLAY, TODOS_GROUP, TODOS_ORDER, TODOS_WHO, WHO } from "./issues.ts";
 import { FolderPick, SideSort } from "./SideSort.tsx";
 import { SessionMenu } from "./SessionMenu.tsx";
-import { boldRow, isUnread } from "./unread.ts";
+import { boldRow, isUnread, newsAt } from "./unread.ts";
 import { DEFAULT_SIDEBAR, NO_FOLDER, addFolder, moveToFolder, sectionize, sidebarEntries, sidebarOf, updateProject, withGroupProjects } from "./sidesort.ts";
 import { Badge as InboxBadge, INBOX_EVENT, InboxList, InboxNoSession, InboxThreadPane, inboxOpensChannels, useInbox } from "./InboxPage.tsx";
 import { SendingToast, UndoSendRow } from "./SendTiming.tsx";
@@ -239,6 +241,7 @@ import { desktopReporter, deviceId, deviceRows, type SeenDevice } from "./device
 import { clientOs, computerLabel, computerName } from "./device.ts";
 import { isTyping, inOverlay } from "./typing.ts";
 import { badgeClass } from "./ui/classes.ts";
+import { calmState, lastRestart, noteRestart } from "./restartnotice.ts";
 import { lazyPage, PageSkeleton } from "./lazypage.tsx";
 import { inDemo, inPractice, LEAVE_DEMO_EVENT, OPEN_TASK_EVENT, PRACTICE_NAV_EVENT, type PracticeTarget } from "./demolink.ts";
 
@@ -820,6 +823,14 @@ export function App() {
   const setTour = useCallback((v: boolean) => (v ? go({ page: "welcome" }) : closePage("welcome")), [go, closePage]);
   // The setup checklist: on the right of the setup chat (SetupRail); the sidebar entry, ⇧S and ⌘K open the session.
   const [setupList] = useSetupChecklist(60_000);
+  // Its X (and ⇧S in the setup chat) hides it; the chat's top bar then has a "Setup 3/13" button that brings it back.
+  // Remembered on this device. On a phone-width window the checklist is a sheet the same button opens.
+  const [setupRailHidden, setSetupRailHiddenState] = useState(() => store.get("setup-rail-hidden") === "1");
+  const setSetupRailHidden = useCallback((v: boolean) => {
+    setSetupRailHiddenState(v);
+    store.set("setup-rail-hidden", v ? "1" : "0");
+  }, []);
+  const [setupSheet, setSetupSheet] = useState(false);
   // The sidebar's one "Set up" item (AppsBox.tsx): hidden for good once the person closes it (their settings), and
   // 14 days after the first start (`setupBoxShown`); ⌘K "Show Set up in the sidebar" brings it back.
   const [appsClosed, setAppsClosed] = useState(true);
@@ -861,6 +872,11 @@ export function App() {
   // #/welcome (the app's own reload for a new version, ⌘R) would otherwise open the tour from ⌘K, its practice, and
   // that would be kept over the place of the first-start tour (web/tourresume.ts).
   const [startKnown, setStartKnown] = useState(false);
+  // A device that never showed this server's app (no brand stored: a fresh install or a fresh join) covers the window
+  // until the first settings read says whether the welcome tour starts, and under the tour while its page loads, so the
+  // main screen does not flash half-drawn before the practice. A device that knows the app keeps its usual first paint.
+  // A failed read ends it (startKnown); so does the end of the tour.
+  const bootCover = useRef(readLocalBrand() === null).current;
   // Keep awake (⇧W): the Mac does not sleep, lid closed too, while a task is in Working.
   const [keepAwake, setKeepAwake] = useState(true);
   // Below keep awake: also for the server's sessions here, and for computer use (a lease, server/awakelease.ts).
@@ -1798,8 +1814,8 @@ export function App() {
     desktopUpdater()?.updateChannel?.().then((c) => setDesktopChannel(c ?? null)).catch(() => {});
   }, []);
   useEffect(() => {
-    if (server) readDesktopChannel();
-  }, [server, readDesktopChannel]);
+    readDesktopChannel();
+  }, [readDesktopChannel]);
   const matchDesktop = useCallback(
     (c: UpdateChannel, say = true) => {
       desktopUpdater()
@@ -2010,7 +2026,7 @@ export function App() {
     setUpdStarted(Date.now());
     setUpdHidden(false);
     void run().then((ok) => {
-      if (ok === "off") return flash(navigator.userAgent.includes("Linux") ? tr("This copy does not update itself: use the AppImage, or the .deb or .rpm") : tr("This copy does not update itself: install Dreamshift with TaskdeskSetup.exe"));
+      if (ok === "off") return flash(navigator.userAgent.includes("Linux") ? tr("This copy does not update itself: use the AppImage, or the .deb or .rpm") : tr("This copy does not update itself: install Dreamshift with DreamshiftSetup.exe"));
       // A Linux .deb/.rpm: the package manager installs it; the app opened the download.
       if (ok === "notice") return flash(tr("A new Dreamshift app is out: its download opened in your browser"));
       if (ok === false) {
@@ -2200,7 +2216,7 @@ export function App() {
       .then(() => api.awake())
       .then((a) => {
         if (!on) return say(tr("Keep awake off: the computer sleeps as usual."));
-        if (!a.ready) return say(tr("Keep awake on, but this computer does not let Dreamshift stop sleep yet. SETUP.md, “Keep awake”, has the one-time step."));
+        if (!a.ready) return say(tr("Keep awake on, but this computer does not let Dreamshift stop sleep yet: Settings › Your computer › Keep awake has the one-time step."));
         if (a.lid === false) {
           say(a.working ? tr(a.working === 1 ? "Keep awake on: the computer stays awake while {n} chat works." : "Keep awake on: the computer stays awake while {n} chats work.", { n: a.working }) : tr("Keep awake on: the computer stays awake while a chat works."));
         } else {
@@ -2878,6 +2894,11 @@ export function App() {
           heartbeats = true;
           return;
         }
+        // The service stops in a moment (an update installs): the bar says so calmly while it is away (restartnotice.ts).
+        if (msg.type === "server-restart") {
+          noteRestart(msg);
+          return;
+        }
         if (msg.type === "task") {
           setTasks((list) => {
             const i = list.findIndex((t) => t.id === msg.task.id);
@@ -3552,6 +3573,8 @@ export function App() {
         // The entry counted an item the server no longer finds open (a check that answered since): load the list
         // again, so the entry goes away, instead of an error.
         window.dispatchEvent(new Event(SETUP_ITEMS_EVENT));
+        // No model yet (#5763): no agent can start, so the model accounts open with the reason.
+        if (noModelYet(e)) return void setAccounts(true);
         flash(/Nothing open/.test(e.message) ? tr("Setup is complete: nothing open on the checklist.") : tr("Could not start the setup chat: {error}", { error: e.message }));
       });
   };
@@ -3565,7 +3588,13 @@ export function App() {
         setSelected(t.id);
         setPhoneChat(true);
       })
-      .catch((e: Error) => flash(tr("Could not start the setup chat: {error}", { error: e.message })));
+      .catch((e: Error) => (noModelYet(e) ? setAccounts(true) : flash(tr("Could not start the setup chat: {error}", { error: e.message }))));
+  };
+  /** The server's answer when no model is ready (routes/setup.ts NO_MODEL_YET): says so, translated. */
+  const noModelYet = (e: Error) => {
+    if (!/^Connect a model first/.test(e.message)) return false;
+    flash(serverText(e.message));
+    return true;
   };
   useEffect(() => {
     if (navMoving.current) {
@@ -3787,7 +3816,7 @@ export function App() {
   // v0.6.0 brand & rebrand reveal state (web/brand.ts): existing users start as Taskdesk and switch after the reveal.
   const brandReady = startKnown || brandOverride !== null;
   const brandDecision = useMemo(() => {
-    if (!brandReady) return { brand: (readLocalBrand() ?? "taskdesk") as Brand, showReveal: false };
+    if (!brandReady) return { brand: brandBeforeKnown(readLocalBrand()), showReveal: false };
     return brandState({
       existingUser: onboardedAt !== null,
       revealed: brandRevealed === true || readLocalBrand() === "dreamshift",
@@ -4169,7 +4198,7 @@ export function App() {
     if (!un) {
       // The task stays open; Undo and Next task in the toast.
       decided(task, task.bot && !task.channel ? tr("Back in Bots") : task.workflow?.jobs.length ? tr("Back in Scheduled") : tr("Archived"), true, true);
-      await mutate(task.id, patches.archive(), () => api.action(task.id, "archive")).catch((e) => flash((e as Error).message));
+      await mutate(task.id, patches.archive(task), () => api.action(task.id, "archive")).catch((e) => flash((e as Error).message));
       return;
     }
     // Unarchive: go on to its neighbour in Archive.
@@ -4213,14 +4242,29 @@ export function App() {
   const openUnread = !!task && isUnread(task, pinWho());
   const openId = task?.id ?? null;
   const openPending = !!openId && pendingTasks.has(openId);
+  // Each news of a task is marked read once while it stays open: when the answer does not take (the service keeps it
+  // under another person, as before /api/me answers on a shared server), asking again would loop without end, and the
+  // task list's store draws each answer at once (React error #185, #5732).
+  const openNews = task ? newsAt(task) : 0;
+  const markedRef = useRef<string | null>(null);
   useEffect(() => {
     if (keepUnreadRef.current && keepUnreadRef.current !== openId) keepUnreadRef.current = null;
     if (!openId || !openUnread || keepUnreadRef.current === openId || openPending) return;
-    const mark = () => !document.hidden && markSeen(openId);
+    const once = `${openId} ${openNews}`;
+    if (markedRef.current === once) return;
+    const mark = () => {
+      if (document.hidden) return;
+      markedRef.current = once;
+      markSeen(openId);
+    };
     mark();
     document.addEventListener("visibilitychange", mark);
     return () => document.removeEventListener("visibilitychange", mark);
-  }, [openId, openUnread, openPending, markSeen]);
+  }, [openId, openUnread, openPending, openNews, markSeen]);
+  // Another task opened: coming back marks its news read again.
+  useEffect(() => {
+    if (markedRef.current && !markedRef.current.startsWith(`${openId} `)) markedRef.current = null;
+  }, [openId]);
   const archiveRow = useCallback(
     (t: Task) => {
       if (denied(t, t.status === "archived" ? "unarchive" : "archive")) return;
@@ -4233,8 +4277,8 @@ export function App() {
         const next = list[i + 1] ?? list[i - 1];
         setSelected(next?.id ?? null);
       }
-      flash(un ? (t.bot && !t.channel ? tr("Back in Bots") : tr("Moved back to Needs you")) : t.bot && !t.channel && t.workflow?.jobs.length ? tr("Back in Bots") : tr("Archived"), { undo: true });
-      void mutate(t.id, un ? patches.unarchive() : patches.archive(), () => api.action(t.id, un ? "unarchive" : "archive")).catch((e) => flash((e as Error).message));
+      flash(un ? (t.bot && !t.channel ? tr("Back in Bots") : tr("Moved back to Needs you")) : t.bot && !t.channel ? tr("Back in Bots") : tr("Archived"), { undo: true });
+      void mutate(t.id, un ? patches.unarchive() : patches.archive(t), () => api.action(t.id, un ? "unarchive" : "archive")).catch((e) => flash((e as Error).message));
     },
     [denied, remember, flash, mutate, rowSel, list],
   );
@@ -4770,13 +4814,25 @@ export function App() {
   panelActiveRef.current = panelActive;
   // The side chat on screen in the side panel is read like the open task.
   const sideChatSeen = !!sideChat && panelActive === "chat" && isUnread(sideChat, pinWho()) && !pendingTasks.has(sideChat.id);
+  // Once per news, like the open task (markedRef above).
+  const sideChatNews = sideChat ? newsAt(sideChat) : 0;
+  const sideMarkedRef = useRef<string | null>(null);
   useEffect(() => {
     if (!sideChatSeen || !sideChatId) return;
-    const mark = () => !document.hidden && markSeen(sideChatId);
+    const once = `${sideChatId} ${sideChatNews}`;
+    if (sideMarkedRef.current === once) return;
+    const mark = () => {
+      if (document.hidden) return;
+      sideMarkedRef.current = once;
+      markSeen(sideChatId);
+    };
     mark();
     document.addEventListener("visibilitychange", mark);
     return () => document.removeEventListener("visibilitychange", mark);
-  }, [sideChatSeen, sideChatId, markSeen]);
+  }, [sideChatSeen, sideChatId, sideChatNews, markSeen]);
+  useEffect(() => {
+    if (sideMarkedRef.current && !sideMarkedRef.current.startsWith(`${sideChatId} `)) sideMarkedRef.current = null;
+  }, [sideChatId]);
   // Changes in the launcher with its +N −M: read while the launcher shows.
   const changeCounts = useChangeCounts(task && !creating && devOn && !task.incognito ? task.id : null, launcher || panelOpen === "empty");
   openTaskRef.current = task && !creating ? task.id : null;
@@ -4855,30 +4911,37 @@ export function App() {
       window.removeEventListener(PREVIEW_FULL, onToggle);
     };
   }, [panelFull]);
-  // A file path in the chat (inline code, md.tsx): opens in the open task's Files tab when it names a file of its folder.
+  // A file path in the chat (inline code, md.tsx, web/chatpath.ts): opens beside the chat in a new Local browser tab, like
+  // the agent's open_local_browser `path` (server/openpath.ts checks and serves it, also outside the chat's folder); a file
+  // without a preview comes as a download there. When the server cannot find or show it, a toast says so (the click
+  // copied the text too).
   useEffect(() => {
     const on = (e: Event) => {
       const t = openTaskRef.current;
       const tk = t ? tasksRef.current.find((x) => x.id === t) : undefined;
-      if (!tk || tk.incognito || (tk.place && tk.place !== "mac")) return;
+      if (!tk || tk.incognito) return;
       const { text, copied } = (e as CustomEvent<OpenFileDetail>).detail;
-      const hit = chatPath(text, tk.cwd);
-      if (!hit) return;
+      if (!chatPathOf(text)) return;
       e.preventDefault();
-      // Only a file the folder really has opens: `task.id` or `example.com` look like file names too, and copy.
-      api.files(tk.id, hit.path).then(
-        (f) => {
-          if (f.kind !== "file") return copied();
-          const tab = instanceOf(tk.id, "files");
-          openInFiles(instKey(tk.id, tab), hit.path, hit.line);
-          openTool(tab);
+      api.openPath(tk.id, text.trim()).then(
+        ({ page }) => {
+          const safe = safeHref(page.url);
+          if (!safe) return;
+          // This device opened it: it is no news here (pageToOpen; the server marks it `byPerson` for the others too).
+          widgetSeen.current = mergeSeen(widgetSeen.current, store.get("widgetSeen"), tk.id, page.at);
+          store.set("widgetSeen", JSON.stringify(widgetSeen.current));
+          setBrowserOpen(null);
+          setPreviewFor(tk.id, { label: page.label, url: safe });
         },
-        () => copied(),
+        () => {
+          copied();
+          flashRef.current(isServerMode() ? tr("File not found on this server") : tr("File not found on this computer"));
+        },
       );
     };
     window.addEventListener(OPEN_FILE_EVENT, on);
     return () => window.removeEventListener(OPEN_FILE_EVENT, on);
-  }, [openTool, instanceOf]);
+  }, [setPreviewFor]);
   /** A tool's key: closes its tab when it shows, else opens it or gives it the focus (of a tool open in several tabs:
    *  the one on screen, else the one shown last, else the first). */
   const toggleTool = useCallback((tool: Tool) => {
@@ -5015,6 +5078,17 @@ export function App() {
     }
     setLauncher(false);
   }, [changePanel, panelDefault]);
+  // The setup chat's checklist on screen or not (the X, the top bar's Setup button, ⇧S and ⌘K): a column beside the
+  // chat, or a sheet on a phone-width window. Showing the column closes the side panel, which takes the same place.
+  const setupListOn = setupTaskOpen && (phone ? setupSheet : !setupRailHidden && !panelOpen && !besideSettings);
+  const showSetupList = () => {
+    if (phone) return setSetupSheet(true);
+    setSetupRailHidden(false);
+    if (panelOpenRef.current) hideTaskPanel();
+    if (besideSettings) setSettings(null);
+  };
+  const hideSetupList = () => (phone ? setSetupSheet(false) : setSetupRailHidden(true));
+  const toggleSetupList = () => (setupListOn ? hideSetupList() : showSetupList());
   /** + (and ⌘K): the launcher. A closed panel opens first, with its tabs or, without any, the launcher in its middle. */
   const openLauncher = useCallback(() => {
     const t = openTaskRef.current;
@@ -5950,7 +6024,7 @@ export function App() {
       {
         id: "add-provider",
         label: tr("Add a provider…"),
-        hint: tr("Claude, Google Antigravity, OpenAI Codex, OpenRouter, Ollama, LM Studio, Kiro, Cursor, Gemini CLI and other coding agents"),
+        hint: tr("Claude, Google Antigravity, OpenAI Codex, OpenRouter, Ollama, LM Studio, Kiro, Cursor, Gemini CLI and other agents"),
         group: "Dreamshift",
         // The wizard at once; in Settings › AI providers (⇧A) A opens the same.
         keys: "⇧ A, A",
@@ -6426,9 +6500,17 @@ export function App() {
         id: "setup",
         label: tr("Setup chat"),
         group: "Dreamshift",
-        keys: "⇧ S",
+        keys: setupTaskOpen ? undefined : "⇧ S",
         hint: undefined,
         run: () => openSetupTask(),
+      },
+      {
+        id: "setup-checklist",
+        label: setupListOn ? tr("Hide setup checklist") : tr("Show setup checklist"),
+        group: "Dreamshift",
+        keys: "⇧ S",
+        when: setupTaskOpen,
+        run: () => toggleSetupList(),
       },
       {
         id: "bots",
@@ -6565,6 +6647,8 @@ export function App() {
     // Groups stay English above (they order the list); the palette shows them in the person's language.
     return c.filter((x) => x.when !== false).map((x) => ({ ...x, group: tr(x.group) }));
   }, [
+    setupTaskOpen,
+    setupListOn,
     switchNote?.computer.mac,
     switchNote?.computer.host,
     openSwitch,
@@ -7092,7 +7176,8 @@ export function App() {
       else if (sk === "I" && has("iphone", caps)) act(() => setPairOpen(true));
       else if (sk === "Q") act(() => void openReport({ task: task?.id ?? null }));
       else if (sk === "H" && waOn) act(() => setSettings("whatsapp"));
-      else if (sk === "S") act(() => openSetupTask());
+      // ⇧S opens the setup chat; inside it, it shows or hides its checklist.
+      else if (sk === "S") act(() => (setupTaskOpen ? toggleSetupList() : openSetupTask()));
       else if (sk === "N" && botsShown) act(() => setHire({}));
       else if (sk === "G" && botsShown && task?.bot && !botsBoard) act(() => setBotEdit(task.id));
       else if (sk === "E" && task?.bot && !task.channel) act(() => openWork("backlog", true));
@@ -7430,8 +7515,11 @@ export function App() {
       .filter(Boolean)
       .join("\n");
     const pickServer = (c: UpdateChannel) => askSrvUpdate({ channel: c }, tr("Channel: {channel}. The server and all your computers follow it from the next check (never back to an older version)", { channel: tr(channelName(c)) }));
-    const pickLocal = (c: UpdateChannel) =>
-      api
+    // The desktop app carries its own updater and may run a service without a channel file: it follows the pick too.
+    const pickLocal = (c: UpdateChannel) => {
+      if (desktopChannel) matchDesktop(c, false);
+      if (!localVersion?.channel) return flash(tr("Channel: {channel}. This computer follows it from its next update, within 5 minutes (never back to an older version)", { channel: tr(channelName(c)) }));
+      return api
         .setUpdateChannel(c)
         .then((nv) => {
           setLocalVersion(nv);
@@ -7439,6 +7527,7 @@ export function App() {
           flash(tr("Channel: {channel}. This computer follows it from its next update, within 5 minutes (never back to an older version)", { channel: tr(channelName(c)) }));
         })
         .catch((e) => flash((e as Error).message));
+    };
     const macs = server && macPage?.side === "server" ? (macPage.macs ?? []) : [];
     return (
       <SetGroup>
@@ -7469,7 +7558,7 @@ export function App() {
               </span>
             </SetRow>
           ))}
-        {!server && localVersion?.channel && <ChannelPicker value={localVersion.channel} sub={tr("This computer and its desktop app")} onPick={pickLocal} />}
+        {!server && (localVersion?.channel || desktopChannel) && <ChannelPicker value={desktopChannel ?? localVersion?.channel} sub={tr("This computer and its desktop app")} onPick={pickLocal} />}
         {macs.length > 0 && (
           <div className="set-upd-computers" role="group" aria-label={tr("Your computers")}>
             <div className="set-upd-computers-title">{tr("Your computers")}</div>
@@ -7504,8 +7593,8 @@ export function App() {
   );
   // Your computer › Keep awake: its power.
   const thisComputer = !server && (
-            <SetGroup title={tr("Keep awake")}>
-              {<SetSwitch label={tr("Keep the computer awake while chats work")} keys="⇧W" tip={tr(caps.awakeLid === false ? "No sleep while a chat works" : "No sleep, lid closed too, while a chat works")} status={caps.awakeReady ? undefined : tr("This computer does not allow it yet: SETUP.md, “Keep awake”, has the one-time step")} on={keepAwake} onChange={toggleAwake} />}
+            <SetGroup title={tr("Keep awake")} foot={caps.awakeReady ? undefined : <AwakeStep />}>
+              {<SetSwitch label={tr("Keep the computer awake while chats work")} keys="⇧W" tip={tr(caps.awakeLid === false ? "No sleep while a chat works" : "No sleep, lid closed too, while a chat works")} status={caps.awakeReady ? undefined : tr("Needs a one-time step on this computer, see below")} on={keepAwake} onChange={toggleAwake} />}
               {!server && keepAwake && (
                 <>
                   <SetSwitch
@@ -7539,7 +7628,7 @@ export function App() {
             <SetTitle title={tr("Profile settings")} />
             <SetGroup>
               {(mp || amAdmin()) && <NameField onSaved={flash} />}
-              {mp && <ProfilePictureField onSaved={flash} />}
+              <ProfilePictureField onSaved={flash} name={me?.name} />
               {mp && me && (
                 <SetRow label={tr("Signed in as")}>
                   <Avatar person={me.person} size={16} /> {me.name}
@@ -7920,6 +8009,7 @@ export function App() {
             <SetTitle title={tr("Import from your computer")} sub={tr("Connectors and their keys, memory, your rules and git from your paired computer. Logins are not copied: sign in here once.")} />
             <ImportComputer
               serverHost={location.hostname}
+              onDone={() => setSettings("mac")}
               onOpen={(what) => {
                 if (what === "accounts") setAccounts(true);
                 else if (what === "github") startTermFromSettings(tr("GitHub: sign in"), () => api.githubLogin(starOnSignIn));
@@ -8180,8 +8270,13 @@ export function App() {
   const panelHere = pageView || (phone && !phoneChat && !creating) ? null : panelOpen;
   panelTabsRef.current = panelHere === "tabs";
   const panelFullHere = panelFull && panelHere === "tabs";
-  // The setup chat's checklist takes the right column while the panel shows nothing.
-  const railHere = !panelHere && !besideSettings && setupTaskOpen && !creating && !pageView;
+  // The setup chat's checklist takes the right column while the panel shows nothing (and the person did not hide it);
+  // on a phone-width window it is a sheet over the chat, opened from the top bar's Setup button.
+  const railHere = !panelHere && !besideSettings && setupTaskOpen && !creating && !pageView && !phone && !setupRailHidden;
+  const railSheet = phone && phoneChat && setupSheet && setupTaskOpen && !creating && !pageView;
+  // The top bar's Setup button: in the setup chat whenever its checklist is not on screen.
+  const setupButton = setupTaskOpen && !creating && !pageView && !railHere && !railSheet;
+  const setupCount = progress(setupList?.items ?? []);
   // Details beside the chat: only while the side panel shows nothing (either one of the two).
   const detailsHere = detailsShown && !panelHere && !besideSettings && !todosShown && !pageView;
   // The open chat (Chat is a memo component): it draws again only when its own task, its events or one of the values
@@ -8225,6 +8320,7 @@ export function App() {
     onExport: () => void exportMarkdown(task!),
     onTogglePanel: togglePanel,
     onToggleSidePanel: toggleSidePanel,
+    onShowSetup: setupButton ? showSetupList : undefined,
     onServerBrowser: server ? () => setBrowserOpen({ url: task && isMine(task) ? openBrowserAsk(task, events) : undefined }) : undefined,
     onSwitchAccount: () => setAccounts(true),
     onMoveTask: task && placesShown && !task.incognito && canDo(task, "place") ? () => setPlacesOpen(true) : undefined,
@@ -8317,6 +8413,8 @@ export function App() {
         composing={phone}
         shellInPanel={devOn}
         sidePanelOpen={!!panelOpen}
+        setupDone={setupButton ? setupCount.done : undefined}
+        setupTotal={setupButton ? setupCount.total : undefined}
         top={chatTop}
         parent={chatParent}
         {...chatOn}
@@ -8435,6 +8533,7 @@ export function App() {
       jump={settingJump}
       beside={besideSettings}
       onBeside={task && !creating && !phone ? toggleSettingsBeside : undefined}
+      serverHint={!server && servers.available && !servers.list.some((s) => !s.current) ? { onAdd: servers.add } : null}
     >
       {settingsPane}
     </Settings>
@@ -9510,16 +9609,19 @@ export function App() {
           } : undefined}
         />
       )}
-      {railHere && <SetupRail
+      {(railHere || railSheet) && <SetupRail
           flash={flash}
+          sheet={railSheet}
+          onHide={hideSetupList}
           onTerminal={(what, star) => {
             if (what === "github") void startTerm(tr("GitHub: sign in"), () => api.githubLogin(star), true);
           }}
           onOpenSection={(id) => {
             if (id === "add-phone") return openAddPhone();
             // A section of a module that is off (Passwords, a messenger): opening it turns the module on.
-            const f = featureOfSection(id);
-            const offered = id === "passwords" ? server : id === "whatsapp" ? waOn : id === "telegram" ? !!tg : id === "slack" ? !!sl : id === "discord" ? !!dc : id === "email" ? !!em : true;
+            // The messenger item opens the overview (Messenger apps), whose messengers belong to the assistant module.
+            const f = id === "chats" ? "assistant" : featureOfSection(id);
+            const offered = id === "passwords" ? server : id === "chats" ? waOn || !!tg || !!sl || !!dc || !!em : id === "whatsapp" ? waOn : id === "telegram" ? !!tg : id === "slack" ? !!sl : id === "discord" ? !!dc : id === "email" ? !!em : true;
             if (f && f !== "inbox" && offered && !featOn(f)) {
               setFeature(f, true);
               setSettings(id as SettingsId);
@@ -9551,6 +9653,11 @@ export function App() {
       )}
       {switchOpen && <BindSwitchDialog key={switchOpen.mac ?? switchOpen.host} mac={switchOpen.mac} host={switchOpen.host} label={switchOpen.label} flow={switchOpen.flow} onClose={closeSwitch} flash={flash} />}
       {showBrandReveal && <BrandReveal onComplete={completeBrandReveal} />}
+      {bootCover && (!startKnown || tour) && (
+        <div className="boot-cover" role="status">
+          <Shimmer>{tr("Checking…")}</Shimmer>
+        </div>
+      )}
       {tour && startKnown && (
         <Onboarding
           firstRun={firstStart.current}
@@ -9660,6 +9767,9 @@ export function App() {
         }}
       />
       <ClipToast flash={flash} />
+      {/* Screen readers: a live region that mounts with its text is often not read (VoiceOver), so this one stays and
+          only its text changes (#257). */}
+      <div className="sr-only" role="status">{toast?.text}</div>
       {toast && <Toast
         toast={toast}
         nextShortcut={!stackOwnsArrows}
@@ -9966,7 +10076,8 @@ type NetReport = { verdict: string; title: string; hint: string; at: number; che
  *  this computer is offline or only the server is gone. The desktop app checks for real (network, DNS, internet,
  *  ping, server; electron/netcheck.cjs) every 10 s while it shows; a browser only has navigator.onLine. Reconnect
  *  (R while it shows is the reply key, so the button has no key of its own; Enter on it works). × hides it until the
- *  next outage; the sidebar still shows the server as offline (click it to reconnect). */
+ *  next outage; the sidebar still shows the server as offline (click it to reconnect). While the service restarts
+ *  (it announced it, or its proxy answers 502/503/504) the bar says so calmly for up to 3 min (restartnotice.ts). */
 function ReconnectBanner({ state, onRetry }: { state: { since: number; nextAt: number | null; attempt: number }; onRetry: () => void }) {
   const [now, setNow] = useState(Date.now());
   const [hidden, setHidden] = useState(false);
@@ -10001,10 +10112,11 @@ function ReconnectBanner({ state, onRetry }: { state: { since: number; nextAt: n
     };
   }, [shown]);
   // A browser cannot run DNS or ping, but it can ask the server itself: an HTTP status says the server answered
-  // (restarting, 5xx), no answer at all says the connection to it fails.
+  // (restarting, 5xx), no answer at all says the connection to it fails. The desktop app asks too: a proxy's 502/503
+  // while the service restarts makes the calm "restarting" bar (restartnotice.ts). From the start, so the answer is
+  // there when the bar shows.
   useEffect(() => {
-    const desktop = (window as Window & { dreamshiftApp?: { netCheck?: unknown } }).dreamshiftApp?.netCheck;
-    if (!shown || desktop) return;
+    if (hidden) return;
     let stop = false;
     const run = () =>
       void fetch("/api/version", { cache: "no-store", signal: AbortSignal.timeout(4000) })
@@ -10013,12 +10125,30 @@ function ReconnectBanner({ state, onRetry }: { state: { since: number; nextAt: n
     run();
     const t = setInterval(run, 10_000);
     return () => ((stop = true), clearInterval(t));
-  }, [shown]);
+  }, [hidden]);
   useEffect(() => {
     document.body.classList.toggle("has-netbar", shown);
     return () => document.body.classList.remove("has-netbar");
   }, [shown]);
   if (!shown) return null;
+  // The service restarts (it said so before it stopped, or its proxy answers 502/503/504): for a few minutes a calm
+  // "Updating your server…" with the shimmer of things that wait, not an error. Down longer: the bar below.
+  const calm = calmState({
+    notice: lastRestart(),
+    since: state.since,
+    now,
+    status: typeof serverAnswer === "number" ? serverAnswer : null,
+    offline: browserOffline || (!!net && !["server", "ok"].includes(net.verdict)),
+  });
+  if (calm)
+    return (
+      <div className="netbar calm" role="status" aria-live="polite" data-verdict="restart">
+        <Shimmer className="netbar-title">{calm === "update" ? tr("Updating your server…") : tr("Dreamshift is restarting…")}</Shimmer>
+        <span className="netbar-hint">{tr("It is back in a moment; nothing is lost.")}</span>
+        <span className="netbar-sub">{tr("View only")}</span>
+        <CloseX className="netbar-x" onClick={() => setHidden(true)} label={tr("Hide")} tip={tr("Hide until the next time the connection drops")} />
+      </div>
+    );
   const browserNet: NetReport | null = net
     ? null
     : browserOffline

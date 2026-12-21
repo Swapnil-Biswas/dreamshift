@@ -38,7 +38,7 @@ object Cards {
         for (e in events.asReversed()) {
             if (e.hidden != null) continue
             if (movesOn(e)) return null
-            if (e.kind == "done") return if (e.chosen == null && e.chosenMany.isNullOrEmpty()) e else null
+            if (e.kind == "done") return if (e.chosen == null && e.chosenMany.isNullOrEmpty() && e.closed == null) e else null
         }
         return null
     }
@@ -296,6 +296,11 @@ object Cards {
         if (!card.closed.isNullOrEmpty()) return base.copy(answerKey = "No longer needed")
         if (card.approval?.done.let { it != null && it != 0.0 }) return base.copy(answerKey = "Approved")
         if (card.byOrchestrator == true) return base.copy(answerKey = "Answered by Dreamshift")
+        // Its watch saw the step work and answered it (server/cardwatch.ts, #5735).
+        if (card.watch?.done != null) return base.copy(answerKey = "Done by itself")
+        // A proposal keeps the option the person picked (#5734).
+        val chosen = if (card.proposal != null) card.chosen?.let { card.options.orEmpty().getOrNull(it)?.label?.takeIf { l -> l.isNotEmpty() } } else null
+        if (chosen != null) return base.copy(answer = chosen)
         if (answer == null) return base
         val opts = card.options.orEmpty()
         val labels = answer.picked.mapNotNull { opts.getOrNull(it)?.label?.takeIf { l -> l.isNotEmpty() } }

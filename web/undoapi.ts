@@ -209,6 +209,19 @@ export const UNDO_TABLE: Record<string, Entry> = {
   saveConnectors: { what: () => t("Changed the connectors"), why: () => t("Change them again in ⇧M.") },
   kitAdd: { what: () => t("Added a connector"), why: () => t("Remove it in Connectors.") },
   kitRemove: { what: () => t("Removed a connector"), why: () => t("Add it again in Connectors.") },
+  kitRename: {
+    what: () => t("Renamed a connector"),
+    // Back to the old account name: the service is the new name minus its account, the old account what the old name had after it.
+    inverse: (api, a, r) => {
+      const to = (r as { name?: string } | undefined)?.name;
+      const from = String(a[0] ?? "");
+      const account = String(a[1] ?? "");
+      if (!to) return null;
+      const service = account && to.endsWith(`-${account}`) ? to.slice(0, -(account.length + 1)) : to;
+      const back = from.startsWith(`${service}-`) ? from.slice(service.length + 1) : "";
+      return () => api.kitRename(...([to, back] as never[]));
+    },
+  },
   kitLogin: { what: () => t("Signed in a connector"), why: SECRET },
   install: { what: () => t("Installed what Dreamshift needs"), why: () => t("Installed programs stay on this computer: agents need them.") },
   setKey: { what: () => t("Saved a key"), why: SECRET },
@@ -326,6 +339,9 @@ export const NO_STEP = [
   "meshJoinDrop",
   // A widget page's preview address: only adds the page to the task's page list in the local browser, like opening it.
   "widgetLocalBrowser",
+  // A file path clicked in the chat (server/openpath.ts): only opens the file in the local browser and adds it to the
+  // chat's page list, like opening a page.
+  "openPath",
   // The profile picture (Settings › Updates and system): the row itself is the way back (Use initials, Upload…).
   "setProfilePicture",
   // A dev server (web/devservers.ts): starting it again is its own undo; nothing of the person's data changes.

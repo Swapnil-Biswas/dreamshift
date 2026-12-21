@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ChatEvent } from './api.ts';
 import fs from 'node:fs';
-import { foldLine, proposalButtons, withNote, cardAnswers, cardFolded, foldLineText, NO_FOLD, sentAfterCard, doneAnswers, dockOf, doneSteps, openDoneOf, readAnswer, replyArchiveOf, sideQuestion, answeredBelow, wantsText, withNoteLabel, letGoOfBox, openCardOf } from './dock.ts';
+import { foldLine, proposalButtons, withNote, cardAnswers, cardFolded, foldLineText, NO_FOLD, sentAfterCard, doneAnswers, dockOf, doneSteps, openDoneOf, readAnswer, replyArchiveOf, sideQuestion, answeredBelow, wantsText, withNoteLabel, letGoOfBox, openCardOf, fieldTabTarget } from './dock.ts';
 
 let n = 0;
 const ev = (e: Record<string, unknown>): ChatEvent => ({ id: `e${++n}`, at: n, ...e }) as ChatEvent;
@@ -35,6 +35,12 @@ test('a proposal shows only without open questions; an archived task has no dock
   assert.equal(dockOf([user('a'), q, offer], false, 'ben').proposal?.id, offer.id);
   assert.equal(dockOf([user('a'), q, offer], false, 'ana').proposal, null);
   assert.equal(dockOf([user('a'), q, offer], false).proposal, null);
+});
+
+test('a done card closed by Back to Bots is no open card (its button must not stay)', () => {
+  const d = done({ closed: 'Back to Bots' });
+  assert.equal(openDoneOf([user('a'), d]), null);
+  assert.equal(dockOf([user('a'), d], true).done, null);
 });
 
 test('the done card stays through side questions and Explain, and folds on a normal reply or a chosen step', () => {
@@ -306,4 +312,13 @@ test('done steps: a reminder that is already set is not offered again', () => {
 
 test('a folded card shows its icon, title and answer on one line (cardfold.cases.json "line")', () => {
   for (const c of cases.line) assert.deepEqual(foldLine(c.card as never, c.answer), c.line, c.name);
+});
+
+test('Tab in a card form field goes to the next field, Shift+Tab to the previous; at the ends the page goes on (#5733)', () => {
+  assert.equal(fieldTabTarget(0, 3, false), 1);
+  assert.equal(fieldTabTarget(1, 3, false), 2);
+  assert.equal(fieldTabTarget(2, 3, false), null);
+  assert.equal(fieldTabTarget(2, 3, true), 1);
+  assert.equal(fieldTabTarget(0, 3, true), null);
+  assert.equal(fieldTabTarget(0, 1, false), null);
 });

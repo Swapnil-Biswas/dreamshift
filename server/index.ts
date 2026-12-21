@@ -15,7 +15,7 @@
 import './envalias.ts';
 // Then: on a Mac without Apple's Command Line Tools, no module may reach /usr/bin/git (its install dialog).
 import { startPreviewWatch } from './previewwatch.ts';
-import { AVATAR_PATH, serveAvatar } from './avatars.ts';
+import { AVATAR_PATH, OWNER_AVATAR, serveAvatar } from './avatars.ts';
 import './cltshim.ts';
 import { startOpenModelRefresh } from './openmodels.ts';
 import './codexfresh.ts';
@@ -42,6 +42,7 @@ import { handleVaultMcp } from './vaultmcp.ts';
 import { engineSafeAnswer, handleEngineMcp } from './enginemcp.ts';
 import { runMigrations } from './migrate.ts';
 import { DATA_DIR, broadcast, getEvents, getTask, indexPrs, listTasks, onChange, ownerOnlyTask } from './store.ts';
+import { noteStopping, restartNotice } from './serverupdate.ts';
 import { hiddenRow } from '../shared/items/hiddenrows.ts';
 import { syncOfferCard } from './handover.ts';
 import { attachTerminal, isPersonTerminal } from './terminal.ts';
@@ -338,7 +339,8 @@ const onRequest: http.RequestListener = (req, res) => {
   if (url.pathname.startsWith(AVATAR_PATH) && req.method === 'GET') {
     // A person's profile picture (avatars.ts): an <img> cannot send the x-taskdesk header, so the Host check and a
     // person of this server (ctx above) are the key. Pictures are not secret among the people of the server.
-    if (!allowedHost(req) || !isMultiplayer()) {
+    // Alone there is no people list: only the owner's own picture (OWNER_AVATAR) is served.
+    if (!allowedHost(req) || (!isMultiplayer() && url.pathname !== `${AVATAR_PATH}${OWNER_AVATAR}`)) {
       res.writeHead(isMultiplayer() ? 403 : 404).end();
       return;
     }
@@ -909,6 +911,16 @@ if (isServer()) {
     stopping = true;
     const secs = Number(process.env.TASKDESK_DRAIN_SECONDS ?? 30);
     console.log(`${sig}: ending sessions after their current tool call (at most ${secs}s)`);
+    // The open apps hear it first, so they show "Updating your server…" (or "Dreamshift is restarting…") while it is
+    // away instead of an error (serverupdate.ts restartNotice). Out at once, not in the next batch.
+    try {
+      const notice = restartNotice();
+      noteStopping(notice);
+      broadcast(notice);
+      flushBatches();
+    } catch (e) {
+      console.error(`restart notice: ${(e as Error).message}`);
+    }
     refreshService.stop();
     void drain(Math.max(0, secs) * 1000)
       .then((r) => console.log(`Stopped: ${r.detached} session(s) keep running in their unit and are attached again after the start; ${r.parked} at a safe point, ${r.forced} in a tool call go on after the start.`))

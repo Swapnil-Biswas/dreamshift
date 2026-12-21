@@ -9,6 +9,7 @@ import { useConfirm } from "./ConfirmDialog.tsx";
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { api, type PwComputer, type PwToSetUp, type PwItem, type PwLevel, type PwPage, type PwPreview, type PwSecrets, type PwSplitSuggestion } from "./api.ts";
 import { filterBy, rankBy, terms } from "./search.ts";
+import { firstChar } from "./team.ts";
 import { SetGroup, SetRow, SetTitle } from "./Settings.tsx";
 import { I } from "./icons.tsx";
 import { Select, Notice, Segmented, Badge, Button, Dot, IconButton, Highlight, SearchEmpty, SearchField, type DotTone, SkeletonRows } from "./ui.tsx";
@@ -339,7 +340,7 @@ export function Devices({ page, flash, reload }: { page: Extract<PwPage, { avail
         icon={<I.phone />}
         kind={tr("Phone")}
         name={tr("Phone")}
-        sub={page.phone ? undefined : tr("Not set up: open Passwords in the phone app")}
+        sub={page.phone ? undefined : tr("Not set up yet: in the phone app, Settings › Passwords and keys › Phone › Set up")}
         store={page.phone ? <PwCell tip={tr("Set up: opens your vaults with Face ID and approves")}><I.fingerprint /></PwCell> : undefined}
       />
       {confirmUi}
@@ -609,7 +610,7 @@ export function VaultPage({ vault, all, flash, reload, onBack, phone }: { vault:
               shown.slice(0, 500).map((i) => (
                 <button /* design-lint: allow a list row that opens its item */ key={i.id} type="button" className={`pw-item${sel === i.id && !edit ? " on" : ""}`} onClick={() => (setSel(i.id), setEdit(null))}>
                   <span className="pw-av" aria-hidden>
-                    {(i.title[0] ?? "?").toUpperCase()}
+                    {(firstChar(i.title) || "?").toUpperCase()}
                   </span>
                   <span className="pw-item-text">
                     <span className="pw-item-title"><Highlight text={i.title} query={q} /></span>
@@ -681,7 +682,7 @@ function ItemDetail({ vault, item, onEdit, onRestore, flash }: { vault: Vault; i
     <div className="pw-card">
       <div className="pw-card-head">
         <span className="pw-av big" aria-hidden>
-          {(item.title[0] ?? "?").toUpperCase()}
+          {(firstChar(item.title) || "?").toUpperCase()}
         </span>
         <div className="pw-card-title">
           <b>{item.title}</b>
@@ -1203,7 +1204,7 @@ function GuidedSplit({
       .passwordMoveMany(fromSlug, [...picked], target)
       .then((r) => {
         const name = r.vault?.name ?? protectedVaults.find((v) => v.slug === r.to)?.name ?? r.to;
-        flash(tr("Moved {n} items to {name}.", { n: r.moved, name }));
+        flash(r.moved === 1 ? tr("Moved 1 item to {name}.", { name }) : tr("Moved {n} items to {name}.", { n: r.moved, name }));
         onDone(true);
       })
       .catch((e) => setError((e as Error).message))
@@ -1233,7 +1234,7 @@ function GuidedSplit({
         </div>
       </div>
       <div className="small muted">
-        {tr("These {n} items are in {vault} (agents fill without asking). Uncheck any you want to keep there, then move the rest in one step.", { n: suggestions.length, vault: fromName })}
+        {suggestions.length === 1 ? tr("This item is in {vault} (agents fill without asking). Uncheck it to keep it there, or move it in one step.", { vault: fromName }) : tr("These {n} items are in {vault} (agents fill without asking). Uncheck any you want to keep there, then move the rest in one step.", { n: suggestions.length, vault: fromName })}
       </div>
       <div className="pw-split-list" role="list">
         {suggestions.map((s) => (
@@ -1283,7 +1284,7 @@ function GuidedSplit({
           {tr("Keep all here")}
         </Button>
         <Button variant="primary" size="sm" disabled={!canMove} onClick={move}>
-          {busy ? tr("Moving…") : tr("Move {n} items", { n: picked.size })}
+          {busy ? tr("Moving…") : (picked.size === 1 ? tr("Move 1 item") : tr("Move {n} items", { n: picked.size }))}
         </Button>
       </div>
     </div>

@@ -23,7 +23,7 @@ import { query, tool, createSdkMcpServer, forkSession, getSessionMessages, type 
 import { z } from 'zod';
 import { loadLedgerRows, loadRows, observeAntigravityTurn, observeUsage, recordCodexUsage, type UsageKind } from './usagelog.ts';
 import { codexUsageRows, type CodexUsageRow } from '../kit/lib/codexusage.mjs';
-import { aiLimitText, botChatNote, botTitle, botNote, budgetLine, familyOf, monthStart, paidSpentOf, spentOf, statsOf, subscriptionPctOf, weekStart } from './bots.ts';
+import { aiLimitText, backToBots, botChatNote, botTitle, botNote, budgetLine, familyOf, monthStart, paidSpentOf, spentOf, standingBot, statsOf, subscriptionPctOf, weekStart } from './bots.ts';
 import { nonBotScheduleNote } from './straycron.ts';
 import { agentAppend, engineWords, type EngineWords, cardNudge, careNightlyNote, careRepairPrompt, claudeMemoryNote, freshRunNote, inboxManagerNote, inboxThreadNote, memoryNote, openStepsNote, orchestratorSystem, otherEngineNote, STEP_LIST_NOTE, stepListReminder, whatsappNote } from './prompts.ts';
 import { planOf } from '../web/plan.ts';
@@ -106,9 +106,10 @@ import { accountsOf } from './vault.ts';
 import { CALLER, dropEngineServers, handleEngineMcp, registerEngineServers, setDreamshiftHandler, type SdkServer } from './enginemcp.ts';
 import { WATCH_EVERY_MS, stalledFor, stalledText, turnClock } from './turnwatch.ts';
 import { CRASH_RETRIES, ENGINE_MISSING, LIMIT_ERROR, LIMIT_TEXT, SESSION_LOST, TRANSIENT_ERROR, UNIT_BUSY, acpFailure, claudeAssistantFailure, claudeResultFailure, codexFailure, crashRetryDelay, failureFromText, failurePolicy, httpFailure, localFailure, retryDelay, type TurnFailure } from './turnfailure.ts';
-import { LoopHttpError, askOnce, holdsMessage, lineCount, runLoop, takeBackMessage, type ExternalTool, type LoopOptions, type LoopUsage } from './agentloop.ts';
+import { LoopHttpError, apiMessage, askOnce, holdsMessage, lineCount, runLoop, takeBackMessage, type ExternalTool, type LoopOptions, type LoopUsage } from './agentloop.ts';
 import { recordRawEvent } from './engines/rawrecord.ts';
-import { loopFunctionName, loopEndpoint, loopInstructions, loopWindow, LOOP_NOTE, loopIntro } from './loopturn.ts';
+import { claudeCodeContextProblem } from './ollamacontext.ts';
+import { loopHttpText, loopFunctionName, loopEndpoint, loopInstructions, loopWindow, LOOP_NOTE, loopIntro } from './loopturn.ts';
 import { loopGuard } from './loophooks.ts';
 import { codexHooks } from './codexhooks.ts';
 import { kitDir } from './kitcmd.ts';
@@ -120,8 +121,8 @@ import { highMemoryPressure, MEMORY_WAIT, busyReason, decide, macRoom, placement
 import { Codex, type ThreadEvent, type ThreadOptions } from '@openai/codex-sdk';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { SessionState, canSteer, claudeSessionEvents, steerDecision } from './sessionstate.ts';
-import { Acp, Updates, acpExited, GOOGLE_VERIFICATION, agyLoginArgs, agyBin, agyStartFailure, agySupportsSteer, isAcpSteerBusy, isAcpSteerDeclined, allowPermission, guardedPermission, googleModels, bridgeServer, BRIDGE, readOnlyPermission, parseAgyWarning, type AcpChild, type AcpPromptResult } from './antigravity.ts';
-import { agentSpec, wrapperMode, antigravityModel, fullAccessCalls, lowReasoningCalls, modelCall, readOnlyCalls, resumeWay, sessionModels, traitCalls, withConfig, withInstructions, type AcpAgentSpec, type AcpCall, type AcpSession } from './acpagents.ts';
+import { Acp, Updates, acpExited, GOOGLE_VERIFICATION, agyLoginArgs, agyBin, agyStartFailure, agySupportsSteer, isAcpSteerBusy, isAcpSteerDeclined, allowPermission, guardedPermission, googleModels, bridgeServer, BRIDGE, readOnlyPermission, parseAgyWarning, stoppedLastTurn, AFTER_STOP_NOTE, type AcpChild, type AcpPromptResult } from './antigravity.ts';
+import { agentAuthEnv, agentSpec, keyAuth, wrapperMode, antigravityModel, fullAccessCalls, lowReasoningCalls, modelCall, readOnlyCalls, resumeWay, sessionModels, traitCalls, withConfig, withInstructions, type AcpAgentSpec, type AcpCall, type AcpSession } from './acpagents.ts';
 import { acpSpawn, remember } from './acpprobe.ts';
 import { type Provider, KINDS, loginFileFacts, LOOP_KINDS, accountOf, accountsOf as providerAccountsOf, baseIdOf, cachedProviderSubPcts, knownAccountEmails, orderedAccountsOf, agentKeyEnv, agyAccountEnv, cannotRunText, claudeCannotRun, refusedModel, codexAccountEnv, agyRun, needsKey, providerStatus, providerModels, loginCommandsOf, signedInQuiet, tierModelsFor, claudeEnv, claudeSettings, codexBin, codexCli, credentialToUse, elsewhereProblem, engineOf, getProvider, runsElsewhere, listProviders, ownerSession, portableSession, readKey, readKeyFor, readSharedKeyFor } from './providers.ts';
 import { freshAgyBeforeCopy, freshAgyBeforeTurn } from './agyfresh.ts';
@@ -147,6 +148,7 @@ import {
   isPersonMessage,
   listTasks,
   patchEvent,
+  closeOpenDone,
   onChange,
   rawEvents,
   scanTaskRecovery,
@@ -2461,6 +2463,12 @@ async function runTurn(task0: Task, text: string, mode: Mode, by: UserBy, askId?
     providerOf(task);
     // A model only another provider runs (an Ollama tag on the Claude login, #1600): say so before Claude Code starts.
     if (provider.kind === 'claude' && claudeCannotRun(task.model)) throw new Error(cannotRunText(task.model!.trim(), provider));
+    // Claude Code on Ollama: Ollama would cut its prompt to the model's context without a word (#5783). Say so first.
+    if (provider.kind === 'ollama' && engineOf(provider) === 'claude' && task.model?.trim()) {
+      const ctx = await claudeCodeContextProblem(provider, task.model.trim());
+      if (ctx.stop) throw new Error(ctx.stop);
+      if (ctx.note && !getEvents(task.id).some((e) => e.kind === 'status' && e.text === ctx.note)) addEvent(task.id, { kind: 'status', text: ctx.note });
+    }
     const place = placeOf(task);
     if (task.incognito) {
       if (!incognitoAvailable()) throw new Error('Incognito chats need a shared Dreamshift server whose run-as wrapper has the incognito box.');
@@ -3370,13 +3378,15 @@ async function readSession(task: Task, run: Run, provider: Provider, q: ReturnTy
     // A turn ended. Close the session unless a message is still unread or a background subagent still works
     // (its result starts another turn).
     if (m.type === 'result') {
-      // At a usage limit, failed sign-in, another provider's 402 or server account problem no new turn can work:
+      // At a usage limit, failed sign-in, another provider's 402 or refused key, the model's image limit, or server account problem no new turn can work:
       // the background tasks end too, or they keep the session open and the stop is never shown or handled.
       if (m.is_error && !run.inbox.unread.size) {
         const cannotGoOn =
           run.outcome.limit ||
           claudeLoginFailed(provider, run.outcome) ||
           !!providerOutOfCredits(provider, run.outcome) ||
+          !!providerKeyRefused(provider, run.outcome) ||
+          imageLimit([run.outcome.lastText, run.outcome.error]) !== null ||
           (provider.kind === 'claude' && isServer() && isMultiplayer() && !!run.account && !!accountProblem([run.outcome.lastText, run.outcome.error]));
         if (cannotGoOn) {
           for (const id of run.live) q.stopTask(id).catch(() => {});
@@ -3615,10 +3625,10 @@ export const codexSignedOutThere = (placeName: string) => `Codex is not signed i
 
 /** Codex reports provider failures in JSONL. Its process can then exit 1 with only its stdin banner on stderr. The
  *  app-server says the kind too (`codexErrorInfo`): it wins over the words, which exec gives alone. */
-export function codexStreamFailure(outcome: Pick<TurnOutcome, 'error' | 'limit' | 'failure' | 'codexSignedOut'>, text: string, info?: unknown) {
+export function codexStreamFailure(outcome: Pick<TurnOutcome, 'error' | 'limit' | 'failure' | 'codexSignedOut'>, text: string, info?: unknown, tz?: string) {
   const failure = info === undefined ? null : codexFailure(info, text);
   if (failure ? failure.kind === 'quota' : LIMIT_TEXT.test(text) || LIMIT_ERROR.test(text) || quotaText(text)) {
-    const ms = resetsIn(text);
+    const ms = resetsIn(text, tz);
     outcome.limit = { text: text.slice(0, 300), resetsAt: ms ? Date.now() + ms : null };
     outcome.error = null;
     delete outcome.failure;
@@ -3962,6 +3972,7 @@ async function codexTurn(task: Task, run: Run, provider: Provider, message: stri
       const failure = codexExitFailure(run.outcome, exit, provider, ownerName(task));
       // There it is that machine's own sign-in, not the one Dreamshift keeps here.
       const signedOutThere = away && failure === codexSignedOut(provider, ownerName(task));
+      if (signedOutThere) run.outcome.placeSetup = true;
       return { metered, history, reused, ...(failure && { failed: new Error(signedOutThere ? codexSignedOutThere(away.place.name) : failure) }) };
     } finally {
       if (steerer) await steerer.stop();
@@ -4205,15 +4216,15 @@ async function runCodex(task: Task, run: Run, provider: Provider, message: strin
 
 /** An event the service before the restart already handled: only what it says about the turn's outcome counts again
  *  (the chat and tool events are there already). */
-function replayCodexOutcome(outcome: TurnOutcome, e: CodexTurnEvent) {
+function replayCodexOutcome(outcome: TurnOutcome, e: CodexTurnEvent, tz: string | undefined) {
   if (e.type === 'turn.started') outcome.codexStarted = true;
   if (e.type !== 'thread.started') outcome.read = true;
   if (e.type === 'turn.completed') {
     outcome.error = outcome.limit = null;
     delete outcome.failure;
   }
-  if (e.type === 'error') codexStreamFailure(outcome, e.message, e.codexErrorInfo);
-  if (e.type === 'turn.failed') codexStreamFailure(outcome, e.error.message, e.error.codexErrorInfo);
+  if (e.type === 'error') codexStreamFailure(outcome, e.message, e.codexErrorInfo, tz);
+  if (e.type === 'turn.failed') codexStreamFailure(outcome, e.error.message, e.error.codexErrorInfo, tz);
   if (e.type === 'item.completed' && e.item.type === 'error' && CODEX_SIGNED_OUT.test(e.item.message)) outcome.codexSignedOut = true;
 }
 
@@ -4283,7 +4294,7 @@ async function codexReattach(task: Task, run: Run, provider: Provider, snap: Rel
           if (reply) writeChild(reply);
           for (const e of mapper.feed(m)) {
             if (fresh) handleCodexEvent(task.id, provider, e, run.outcome, toolEvents, codexChangeCounts(task, run), live);
-            else replayCodexOutcome(run.outcome, e);
+            else replayCodexOutcome(run.outcome, e, sessionZoneEnv(task).TZ);
           }
           if (fresh && mapper.ended) child.stdin.end();
           continue;
@@ -4295,7 +4306,7 @@ async function codexReattach(task: Task, run: Run, provider: Provider, snap: Rel
           continue;
         }
         if (lines <= eng.lines) {
-          replayCodexOutcome(run.outcome, e);
+          replayCodexOutcome(run.outcome, e, sessionZoneEnv(task).TZ);
           continue;
         }
         handleCodexEvent(task.id, provider, e, run.outcome, toolEvents, codexChangeCounts(task, run));
@@ -4407,6 +4418,12 @@ function loopTarget(task: Task, provider: Provider, model = task.model || provid
   return { ...ep, model, ...(provider.kind === 'openrouter' ? { extraBody: { usage: { include: true } } } : {}) };
 }
 
+/** The window of a loop turn: the model's (loopWindow), or the smaller one the person picked for the chat. */
+async function loopTaskWindow(task: Task, provider: Provider, target: { model: string; apiKey: string | null }): Promise<number> {
+  const raw = await loopWindow(provider, target.model, target.apiKey);
+  return task.contextWindow ? Math.min(raw, task.contextWindow) : raw;
+}
+
 function loopUsage(task: Task, kind: 'task' | 'workflow' | 'orchestrator' | 'taskdesk', provider: Provider) {
   return (u: LoopUsage) => {
     observeUsage({ task: task.id, person: task.owner, kind, provider: provider.kind }, { type: 'assistant', message: { id: u.id || randomUUID(), model: u.model, usage: { input_tokens: Math.max(0, u.prompt - u.cached), output_tokens: u.completion, cache_read_input_tokens: u.cached } } });
@@ -4442,8 +4459,7 @@ async function runLoopTurn(task: Task, run: Run, provider: Provider, message: st
     const toolEvents = new Map<string, string>();
     run.toolEvents = toolEvents;
     const system = loopIntro(task.cwd, ownerName(task), personZone(task.owner)) + agentAppend(ownerName(task), agentDevices(task), LOOP_WORDS) + (task.channel === 'whatsapp' ? whatsappNote(ownerName(task), chatNotesShown(task.owner ?? null, homeOf(task)), agentDevices(task), linkedLabels(task.owner ?? null)) : '') + (task.bot && !task.channel ? botChatNote({ id: task.id, bot: task.bot }, ownerName(task)) : !run.fresh ? nonBotScheduleNote(task, ownerName(task)) : '') + inboxAppend(task) + projectAppend(task) + (await memoryText(task, whoOf(task))) + LOOP_NOTE + loopInstructions(task.cwd);
-    const rawWindow = await loopWindow(provider, target.model, target.apiKey);
-    const window = task.contextWindow ? Math.min(rawWindow, task.contextWindow) : rawWindow;
+    const window = await loopTaskWindow(task, provider, target);
     const env = loopEnv(task);
     const sessionFile = path.join(DATA_DIR, 'loop', `${sessionId}.json`);
     const opts: LoopOptions = {
@@ -4465,6 +4481,8 @@ async function runLoopTurn(task: Task, run: Run, provider: Provider, message: st
         return next.map((p) => p.text);
       },
       contextWindow: window,
+      // Ollama gets the window as its num_ctx: else it runs the model with its default (often 4k) and cuts the prompt.
+      ...(provider.kind === 'ollama' ? { ollamaContext: window } : {}),
       onText: (text) => {
         recordRawEvent('loop', { type: 'text', text });
         addEvent(task.id, { kind: 'assistant', text });
@@ -4518,12 +4536,19 @@ async function runLoopTurn(task: Task, run: Run, provider: Provider, message: st
     }
     const text = (e as Error).message;
     // The API's status says what failed; a 429 is a pause on the same provider, not an hour-long quota (turnfailure.ts).
-    const failure = e instanceof LoopHttpError ? httpFailure(e.status, e.body, e.retryAfterMs) : (localFailure(e, text) ?? failureFromText(text));
+    let failure = e instanceof LoopHttpError ? httpFailure(e.status, e.body, e.retryAfterMs) : (localFailure(e, text) ?? failureFromText(text));
     if (failure.kind === 'quota') {
       const ms = resetsIn(text);
       run.outcome.limit = { text: `${provider.name}: ${text}`.slice(0, 300), resetsAt: ms ? Date.now() + ms : null };
     } else {
-      run.outcome.error = failure.kind === 'auth' && e instanceof LoopHttpError ? `${provider.name} refused the key (${text.slice(0, 200)}). Check the key in Settings › AI providers.` : text.startsWith(provider.name) ? text : `${provider.name}: ${text}`;
+      // A local server's 5xx (a model that does not fit, a load timeout, a crashed runner) does not pass by itself:
+      // the chat shows it at once with the server's words, no silent retries (#5784).
+      const onLocal = provider.kind === 'ollama' || provider.kind === 'lmstudio';
+      const local = e instanceof LoopHttpError && e.status >= 500 && onLocal;
+      if (local) failure = { ...failure, kind: 'request' };
+      run.outcome.error = failure.kind === 'auth' && e instanceof LoopHttpError ? `${provider.name} refused the key (${text.slice(0, 200)}). Check the key in Settings › AI providers.`
+        : e instanceof LoopHttpError && onLocal ? loopHttpText(provider, e.status, apiMessage(e.body), local)
+        : text.startsWith(provider.name) ? text : `${provider.name}: ${text}`;
       run.outcome.failure = failure;
     }
   } finally {
@@ -4534,7 +4559,9 @@ async function runLoopTurn(task: Task, run: Run, provider: Provider, message: st
 /** One question on the loop engine without tools or a kept session (the orchestrator, summaries). */
 async function loopOneShot(task: Task, p: Provider, o: { system: string; prompt: string; small?: boolean; abort?: AbortController }): Promise<string> {
   const target = loopTarget(task, p);
-  return askOnce({ ...target, signal: o.abort?.signal, maxTokens: 4000, onUsage: loopUsage(task, o.small ? 'taskdesk' : 'orchestrator', p) }, o.system, o.prompt);
+  // The same num_ctx as the chat's turns: another one would make Ollama load the model again for each question.
+  const ollama = p.kind === 'ollama' ? { ollamaContext: await loopTaskWindow(task, p, target) } : {};
+  return askOnce({ ...target, ...ollama, signal: o.abort?.signal, maxTokens: 4000, onUsage: loopUsage(task, o.small ? 'taskdesk' : 'orchestrator', p) }, o.system, o.prompt);
 }
 
 /** One turn of a task, per engine (engines.ts says what each can do). A new engine is one entry here. */
@@ -4604,8 +4631,10 @@ export function handleCodexEvent(taskId: string, provider: Provider, e: CodexTur
   // A failed turn read nothing; any other turn event means Codex took the message.
   if (e.type !== 'turn.failed' && e.type !== 'error') outcome.read = true;
   if (e.type === 'turn.failed' || e.type === 'error') {
-    if (e.type === 'error') codexStreamFailure(outcome, e.message, e.codexErrorInfo);
-    else codexStreamFailure(outcome, e.error.message, e.error.codexErrorInfo);
+    // Codex words its reset in the zone it was started with.
+    const tz = sessionZoneEnv(getTask(taskId) ?? {}).TZ;
+    if (e.type === 'error') codexStreamFailure(outcome, e.message, e.codexErrorInfo, tz);
+    else codexStreamFailure(outcome, e.error.message, e.error.codexErrorInfo, tz);
     return;
   }
   // The agent's text as it is written (app-server): to the apps, like Claude Code's text pieces. The message itself
@@ -4876,8 +4905,9 @@ async function remoteAcp(task: Task, place: Place, flavor: AcpFlavor, provider: 
 
 /** How an ACP agent starts on another machine: agy, or the agent's own command (its `bin`), with the provider's key. */
 function agentCommand(task: Task, flavor: AcpFlavor, provider: Provider) {
-  const key = { ...sessionZoneEnv(task), ...(agentKeyEnv(provider, task.owner ?? null) ?? {}) };
   const spec = flavor.spec;
+  const env = agentKeyEnv(provider, task.owner ?? null);
+  const key = { ...sessionZoneEnv(task), ...(spec ? agentAuthEnv(spec, env) : env) };
   return spec ? { bin: spec.bin, args: spec.args, env: { ...(spec.env ?? {}), ...key } } : { bin: 'agy', args: ['acp'], env: key };
 }
 
@@ -5019,7 +5049,7 @@ async function acpTurnEnd(task: Task, run: Run, provider: Provider, flavor: AcpF
         run.outcome.limit = { text: warn.message.slice(0, 300), resetsAt: ms ? Date.now() + ms : null };
       } else if (warn.kind === 'verification' || warn.kind === 'signed_out') {
         const place = placeOf(task);
-        if (isMacPlace(place)) {
+        if (isMacPlace(place) || isRemote(place)) {
           run.outcome.placeSetup = true;
           run.outcome.error = `${provider.name} is not signed in on ${place.name}. Install it and sign in on that computer, then press Resume, or move this chat to ${hubName()} (⌘K → Run this chat on…).`;
         } else {
@@ -5051,7 +5081,7 @@ async function acpTurnEnd(task: Task, run: Run, provider: Provider, flavor: AcpF
     const place = placeOf(task);
     const signedOut = failure.kind === 'auth' || (flavor === AGY && GOOGLE_VERIFICATION.test(text));
     const missing = /\bexit 127\b|\bspawn .+ ENOENT\b/.test(text);
-    if (isMacPlace(place) && (signedOut || missing)) {
+    if ((isMacPlace(place) && (signedOut || missing)) || (isRemote(place) && signedOut)) {
       run.outcome.placeSetup = true;
       run.outcome.error = `${provider.name} is not ${signedOut ? 'signed in' : 'installed'} on ${place.name}. Install it and sign in on that computer, then press Resume, or move this chat to ${hubName()} (⌘K → Run this chat on…).`;
     } else if (signedOut) {
@@ -5208,6 +5238,8 @@ async function acpTurn(task: Task, run: Run, provider: Provider, message: string
       run.session = acp.session;
       initRes = await init();
     }
+    const auth = keyAuth(spec, agentKeyEnv(provider, task.owner ?? null));
+    if (auth) await acp.request('authenticate', auth);
     const token = !incog && !away && requiresMcpToken() ? mcpTokenFor(task.id) : null;
     // connectors first, then the taskdesk tools, then the task's connectors (agy shows only part of the tools, in order).
     // On another place: `node` there, and the address goes through its socket or computer service with this turn's token.
@@ -5248,6 +5280,8 @@ async function acpTurn(task: Task, run: Run, provider: Provider, message: string
       else updateTask(task.id, { sessionId, sessionProvider: provider.id, sessionPlace: placeOf(task).id, reportedContext: undefined });
       if (spec && !incog) message = withInstructions(append, message);
     }
+    // The agent's session still holds the request the person stopped: say it ended, or the agent runs it again (#5785).
+    if (resumed && !compact && stoppedLastTurn(getEvents(task.id))) message = `${AFTER_STOP_NOTE}\n\n${message}`;
     const sid = sessionId!;
     const call = async (c: AcpCall) => {
       const r = await acp.request<{ configOptions?: unknown }>(c.method, c.params);
@@ -5529,6 +5563,8 @@ async function acpOneShot(task: Task, prompt: string, flavor: AcpFlavor, signal?
   signal?.addEventListener('abort', kill, { once: true });
   try {
     await acp.request('initialize', { protocolVersion: 1, clientCapabilities: {} });
+    const auth = keyAuth(flavor.spec, agentKeyEnv(getProvider(task.provider), task.owner ?? null));
+    if (auth) await acp.request('authenticate', auth);
     const s = await acp.request<AcpSession & { sessionId: string }>('session/new', { cwd: task.incognito ? INCOGNITO_HOME : task.cwd, mcpServers: [] });
     // Read only: a read-only mode when the session has one, and non-read permission requests are rejected (above).
     if (flavor !== AGY) for (const c of readOnlyCalls(s, s.sessionId)) await acp.request(c.method, c.params).catch(() => null);
@@ -5689,6 +5725,13 @@ function claudeLoginFailed(p: Provider, outcome: Pick<TurnOutcome, 'error' | 'la
 function providerOutOfCredits(p: Provider, outcome: Pick<TurnOutcome, 'error' | 'lastText'>): string | undefined {
   if (p.kind === 'claude' || !outcome.error) return undefined;
   return [outcome.lastText, outcome.error].find((t) => t && /^API Error:/.test(t.trim()) && LIMIT_ERROR.test(t));
+}
+
+/** Another provider refused its key (401/403, see `keyRefused`): no turn of this session can work until it is fixed.
+ *  Only with an error: without one, the same text is the agent's answer. */
+function providerKeyRefused(p: Provider, outcome: Pick<TurnOutcome, 'error' | 'lastText'>): string | null {
+  if (p.kind === 'claude' || !outcome.error) return null;
+  return keyRefused([outcome.lastText, outcome.error]);
 }
 
 /** How long an idle session may keep a message from before a restart unacknowledged before it counts as lost. Claude
@@ -6259,8 +6302,8 @@ async function settleTurn(taskId: string, run: Run) {
   }
   // Another provider refused its key (a custom endpoint, OpenRouter, …): no crash to retry and no Dreamshift bug.
   // Say so at once and where to fix it, like Dreamshift's own agent loop does for a 401/403 (runLoopTurn).
-  if (outcome.error && !outcome.limit && !outcome.aborted && getProvider(task.provider).kind !== 'claude') {
-    const refused = keyRefused([outcome.lastText, outcome.error]);
+  if (!outcome.limit && !outcome.aborted) {
+    const refused = providerKeyRefused(getProvider(task.provider), outcome);
     if (refused) {
       setTries(taskId, 'crash', null);
       outcome.error = `${getProvider(task.provider).name} refused the key (${refused.replace(/\.$/, '')}). Check the key in Settings › AI providers.`;
@@ -6581,8 +6624,10 @@ async function settleTurn(taskId: string, run: Run) {
     // click), so the person hears from it again only when there is something to decide. An open card still waits.
     const jobs = getTask(taskId)?.workflow?.jobs.length ?? 0;
     if (outcome.done && !outcome.ask && !openAsks(taskId).length && doneBackToWorkflows(jobs, outcome.done)) {
-      updateTask(taskId, { status: 'archived', pending: null, remindAt: null });
-      activity(taskId, 'archive', 'Back to Scheduled: nothing left to decide');
+      const bot = standingBot(getTask(taskId) ?? {});
+      if (bot) closeOpenDone(taskId, 'Back to Bots');
+      updateTask(taskId, bot ? backToBots() : { status: 'archived', pending: null, remindAt: null });
+      activity(taskId, 'archive', bot ? 'Back to Bots' : 'Back to Scheduled: nothing left to decide');
       return;
     }
     updateTask(taskId, { status: 'input', pending: outcome.done && !paused ? 'done' : 'ask' });
@@ -7576,9 +7621,9 @@ export async function forkAt(taskId: string, eventId: string): Promise<{ session
       // found by its place among the person's messages, not by its text: ``same'' twice would cut at the first one.
       const people = getEvents(task.id).filter((e): e is Extract<ChatEvent, { kind: 'user' }> => e.kind === 'user');
       const place = people.findIndex((e) => e.id === ev.id);
-      // Which of the identical texts this message is (the 1st, 2nd…): the cut lands on that one in the session, or
-      // before nothing when it is not there, so a later message's text never leaks into the fork.
-      const ord = place < 0 ? -1 : people.slice(0, place + 1).filter((e) => e.text === ev.text).length;
+      // Which of the messages that hold this text it is (the 1st, 2nd…), by the session search's own rule: the cut lands on
+      // that one in the session, or before nothing when it is not there, so a later message's text never leaks into the fork.
+      const ord = place < 0 ? -1 : people.slice(0, place + 1).filter((e) => e.text.includes(ev.text.trim())).length;
       let seen = 0;
       const cutAt = msgs.findIndex((m) => m.role === 'user' && typeof m.content === 'string' && m.content.includes(ev.text.trim()) && ++seen === ord);
       const kept = cutAt < 0 ? [] : msgs.slice(0, cutAt);
@@ -8424,11 +8469,10 @@ function waitingQueue(taskId: string, msgs: Pushed[], mode: Mode): Task['queue']
 
 /** After a restart: the task's session ended with the old service; a new turn resumes it with a note. */
 function resumeAfterRestart(t: Task, waiting: Task['queue'], asked: boolean) {
-  // On a computer the service ends together with its sessions (no drain: server/index.ts), so a message Claude Code
-  // still held in its queue never reached the agent; only its chat row, still "Queued", is left. It waits in Task.unread
-  // like one a failed turn did not read (#3033), and the turn below reads it first.
+  // A computer stops without draining, and a server can crash before it drains (#5971). Recover buffered
+  // messages whose only trace is a Queued row. notRead skips those already in waiting or Task.unread.
   const unsent = unsentLoopMessage(t);
-  if (!isServer()) keepUnread(t.id, notRead(t, waiting, unsent?.id));
+  keepUnread(t.id, notRead(t, waiting, unsent?.id));
   // They go along with the restart's own message below, so their chat rows are not queued any more.
   for (const q of waiting) for (const id of q.evIds ?? []) patchEvent(t.id, id, { queued: false, sendingNow: false });
   const queued = waiting.map((q) => q.text);
@@ -8884,9 +8928,11 @@ export function tick() {
     // next one. A question card does not stop it: the run goes on in the background and the card stays (waitsWhileRun).
     const checkingGate = gating.has(t.id);
     const free = freeForRun(t) && !checkingGate;
-    // One run at a time: the first due job runs now. Other jobs due at the same time wait for the next free tick
-    // (up to 2 h) while this task's gate or scheduled run is going; busy for another reason, they are skipped.
-    const job = due[0];
+    // One run at a time: the due job that has waited longest runs now (stored order would let an hourly run that
+    // just came due jump ahead of a daily report waiting since 09:00, #5979). Other jobs due at the same time wait
+    // for the next free tick (up to 2 h) while this task's gate or scheduled run is going; busy for another reason,
+    // they are skipped.
+    const job = due.reduce((a, b) => (b.nextRunAt < a.nextRunAt ? b : a));
     const lastRun = job.lastRunAt ?? undefined;
     const limitReached = free && !!t.bot?.aiLimit && botAiLimitReached(t, now);
     const waits = (j: (typeof jobs)[number]) => (free ? j.id !== job.id : checkingGate || scheduledRuns.has(t.id)) && now - j.nextRunAt < 2 * 3_600_000;

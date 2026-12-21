@@ -102,7 +102,12 @@ each waiting request ran a failed node start again, each up to a minute.
 1. **One readiness state.** The node is stopped, starting, ready or recovering (requests got no answer a moment ago,
    or the phone's network just changed; `MeshNet.state`, `MeshNode.state()`). There is one start at a time, shared by
    every request that waits for it (`MeshNet.ensure`, `MeshNode.ensure`): a start that failed fails its waiters once
-   and the next request starts it again. A request waits for the start at most the time it has left.
+   and the next request starts it again. A request waits for the start at most the time it has left. One node runs
+   at a time, so a start for one saved server ends another's: while the app is in front only the current server's
+   node starts (`MeshNet.mayStart`, `MeshNode.mayStart`). A request of another saved server (a view or loop that still
+   holds the server the app was on before) fails with "another server is open in the app" instead; before this rule
+   two such requesters ended each other's node every few seconds and neither server ever connected. A join with a new
+   server's code (`takeOver`) and a notification's button in the background still start the other server's node.
 2. **Every request waits, then tries again by one rule.** `web/connection.cases.json` is the rule (iPhone
    `ConnectionRules` in `ios/Dreamshift/Connection.swift`, Android `api/ConnectionRules.kt`; both run every case). A
    request has a budget (a read 20 s, a send 30 s, longer when its own timeout is longer). A failure is one of:
@@ -170,6 +175,12 @@ it names, behind the same login as Dreamshift itself, never public.
   `/s/<id>/` on its own origin (`web/netlinks.ts` `shareUrlHere`).
   A share link's own window (`openShareWindow` in `electron/main.cjs`) stays on the share (`staysInShare` in
   `electron/mesh.cjs`): a new window or a link to another site opens in the default browser.
+- **Cookies** (`proxyShare` in `server/meshshare.ts`, the same on web, the desktop app and the phones): a shared app
+  gets its own cookies back like in a normal browser, so a login in it stays. Every `Set-Cookie` of the app loses its
+  `Domain` (host-only, kept for the share's own origin alone: never Dreamshift's origin or another share), and the
+  `Cookie` header goes on without Dreamshift's own cookies (the proxy secret `X-Taskdesk-Net`, a sign-in's `tds_…`) and
+  never with the bearer token. The same-origin fallback `/s/<id>/` runs on Dreamshift's origin, whose jar every fallback
+  share would share: no cookies either way there.
 - **The phone apps** load a chat's files and a share's page from a loopback address of their own node, so the web
   view uses its own network stack (cache, `Range` for video, WebSockets, form posts, downloads) and the app adds only what
   a web view cannot send (`mesh/meshclient/preview.go`, gomobile `PreviewFiles`/`PreviewShare`):

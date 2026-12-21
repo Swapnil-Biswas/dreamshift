@@ -163,7 +163,7 @@ const val OFFER_HEAD = "Waiting for you to take over"
 data class RowActions(val trailing: Pair<String, String>?, val leading: Pair<String, String>?)
 
 fun rowActionsOf(t: TaskItem, now: Double = System.currentTimeMillis().toDouble()): RowActions = RowActions(
-    trailing = if (t.status == "archived") "unarchive" to "Unarchive" else "archive" to (if (t.hasWorkflow) "To Scheduled" else "Archive"),
+    trailing = if (t.status == "archived") "unarchive" to "Unarchive" else "archive" to (if (t.isStandingBot) "Back to Bots" else if (t.hasWorkflow) "To Scheduled" else "Archive"),
     leading = when {
         (t.remindAt ?: 0.0) > now -> "unremind" to "Unremind"
         t.status != "archived" -> "remind" to "Remind 1h"
@@ -415,7 +415,7 @@ fun TaskListScreen(
             if (pick == null && meshNotice != null) MeshNoticeBanner(meshNotice, onCloseMesh)
             // The first read after coming to the front (the iPhone's "Updating…"), else offline or the last error.
             if (updating && !offline && tasks.isNotEmpty()) ShimmerText(tr("Updating…"), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
-            else if (offline) Text(tr("Offline · view only"), color = p.inkFaint, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            else if (offline || dev.taskdesk.mobile.RestartNotice.demo) OfflineLine()
             else if (error != null) Text(error, color = p.danger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
             val found = { t: TaskItem -> dev.taskdesk.mobile.SearchMatch.matchesTerms(listOf(t.title, t.cwd), terms) }
             val rows = listFor(shown, segment, workingChip = workingChip, smartOrder = smartOrder, botsOn = botsOn, viewer = viewer).filter { it.second.id !in hidden && found(it.second) }
@@ -1228,7 +1228,7 @@ private fun sectionHead(head: String): String {
 private fun rowActionLabel(label: String): String = if (label == "Archive") tr("Archive##verb") else tr(label)
 
 /** The task list's title with the current server's name under it; a tap lists the saved servers (a check on the
- *  current one) and "Add server…" (web/servers.ts serverLabels). */
+ *  current one, each name with its host under it) and "Add server…" (web/servers.ts serverLabels). */
 @Composable
 private fun ServerSwitcher(servers: ServerChoice) {
     val p = LocalPalette.current
@@ -1249,7 +1249,13 @@ private fun ServerSwitcher(servers: ServerChoice) {
             servers.entries.forEach { e ->
                 val here = e.id == servers.current
                 DropdownMenuItem(
-                    text = { Text(e.label, fontWeight = if (here) FontWeight.SemiBold else null, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+                    // The name, the host small and grey under it (a server without a name shows only its host).
+                    text = {
+                        Column {
+                            Text(e.name.ifEmpty { e.host }, fontWeight = if (here) FontWeight.SemiBold else null, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            if (e.name.isNotEmpty()) Text(e.host, style = MaterialTheme.typography.bodySmall, color = p.inkFaint, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        }
+                    },
                     leadingIcon = { if (here) Icon(Icons.Filled.Check, tr("Current")) else Spacer(Modifier.size(24.dp)) },
                     onClick = { open = false; if (!here) servers.onSwitch(e.id) },
                 )

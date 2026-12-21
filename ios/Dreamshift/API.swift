@@ -186,6 +186,9 @@ struct TaskItem: Codable, Identifiable, Equatable {
     var previews: [TaskPreview]?
     /// All local browser pages of this task, preferring `localBrowserPages` and falling back to legacy `previews`.
     var effectiveLocalBrowserPages: [TaskPreview] { localBrowserPages ?? previews ?? [] }
+    /// The newest of Dreamshift's own Settings pages the agent opened for this chat: it opens over the chat once
+    /// (SettingsAsk.swift). Older servers leave it out.
+    var settingsAsk: SettingsAsk.Ask?
     /// Waiting for room (server/placement.ts): neither the server nor the person's computer has room; Start now
     /// (POST /api/tasks/:id/start-now) starts it on the server.
     var placeWait: PlaceWait?
@@ -247,7 +250,9 @@ struct TaskItem: Codable, Identifiable, Equatable {
     var isReminded: Bool { (remindAt ?? 0) > Date().timeIntervalSince1970 * 1000 }
     var isWorkflow: Bool { !(workflow?.jobs.isEmpty ?? true) }
     /// Archive on a Bot sends it back to Bots; on a task with a schedule back to Scheduled (web/view.ts archiveKey).
-    var archiveLabel: String { (bot != nil && channel == nil) ? "Back to Bots" : isWorkflow ? "Back to Scheduled" : "Archive" }
+    var archiveLabel: String { isStandingBot ? "Back to Bots" : isWorkflow ? "Back to Scheduled" : "Archive" }
+    /// A Bot of its own (not a messenger chat): Archive on it is Back to Bots and never ends it (server bots.ts backToBots).
+    var isStandingBot: Bool { bot != nil && channel == nil }
 
     /// The list the task belongs in: the rule of web/view.ts (web, Mac app and the server's push), written again here.
     /// The cases both must pass: web/view.cases.json (web/view.test.ts, ios/DreamshiftTests/ViewTests.swift).
@@ -264,7 +269,9 @@ struct TaskItem: Codable, Identifiable, Equatable {
         if let remindAt, remindAt > now { return .reminders }
         if needsYou { return .input }
         // A reply to read (a run or an answer with something for the person) shows under Needs input until Archive.
-        if isWorkflow && !(status == "input" && pending == "reply") { return .workflows }
+        // A Bot that is not ended counts like a schedule even without routines: it wakes by itself (a scan, a message),
+        // and Archive on it is Back to Bots (web/view.ts viewOf, rule 5).
+        if (isWorkflow || bot != nil) && !(status == "input" && pending == "reply") { return .workflows }
         return .input
     }
 
@@ -332,6 +339,10 @@ struct Issue: Codable, Hashable, Identifiable {
     var activity: [IssueActivity]? = nil
     var ext: IssueSource? = nil
     var remind: [Int]? = nil
+    /// Waits for (docs/todos.md): the ids of the to-dos it waits for.
+    var blockedBy: [String]? = nil
+    /// Let an agent do it once every blocker is done (the server starts its chat).
+    var agentWhenReady: Bool? = nil
 }
 struct IssueGroup: Codable, Hashable, Identifiable { var id: String; var name: String; var color: String; var key: String; var shared: Bool? }
 struct IssueLabel: Codable, Hashable { var name: String; var color: String }
@@ -547,6 +558,11 @@ struct CommandItem: Codable, Hashable { var label: String; var command: String; 
 
 /// An approval card's page: `done` is when Dreamshift saw its `check` answer OK (then the card closed by itself);
 /// `expires` when the site's request ends, `expired` when Dreamshift saw it end (the page has nothing to approve then).
+/// A card's watch (server/cardwatch.ts): when Dreamshift saw the step work and answered the card.
+struct CardWatchInfo: Codable, Equatable, Hashable {
+    var done: Double?
+}
+
 struct ApprovalInfo: Codable, Equatable, Hashable {
     var url: String
     var label: String?
@@ -618,7 +634,10 @@ struct ChatEvent: Codable, Identifiable, Equatable {
     var closed: String?
     var nextSteps: [NextStep]?
     var todos: [TodoItem]?
+    /// A done card's picked next step, or a proposal's picked option (its folded line shows it, web/dock.ts foldLine).
     var chosen: Int?
+    /// Dreamshift watches whether the card's step worked (server/cardwatch.ts): `done` once it saw it work.
+    var watch: CardWatchInfo?
     /// Several next steps picked at once (`chosen` is the first of them).
     var chosenMany: [Int]?
     @LossyString var action: String? = nil
@@ -949,6 +968,10 @@ struct LoginConnector: Codable, Equatable, Identifiable {
     /// The stored keys it uses, as secret ids (`service/name`).
     var keys: [String]?
     var email: String?
+    /// Its account name (linear-work → work) and whether Rename gives it another one (every connector but GitHub's
+    /// one sign-in and a sign-in still on the phone; server/logins.ts).
+    var account: String?
+    var canRename: Bool?
     /// "Sign in again on the server" goes with a code the server gets (a Microsoft account; POST /api/logins/device).
     var codeLogin: Bool?
     /// Its level (free, approval, never) and the levels it can have today (server/logins.ts `levelOf`).
@@ -1031,6 +1054,7 @@ struct Me: Codable, Equatable {
     var namesInAppLanguage: Bool? // new tasks are named in the app's language (the web's Settings › Sessions › New tasks); nil: the server does not send it yet, the switch stays hidden
     var brandRevealed: Bool? // v0.6.0 rebrand reveal completion (BrandReveal.swift)
     var caps: MeCaps? // what the server has set up (server/caps.ts); nil from an older server
+    var hub: String? // this server's own name ("Janik's server", server/servername.ts): the saved server's name in the switcher; nil off a server or from an older one
     var meshSwitch: MeshSwitchFacts? // admins: the server's automatic switch to the Dreamshift network (server/meshswitch.ts, ServerInfo.meshNotice)
     /// The mic shows: voice input is on and speech to text works on the server (caps.dictation). nil fields (an older
     /// server) count as yes, as before.
@@ -1260,7 +1284,7 @@ struct Pairing: Equatable {
         return URL(string: "http://\(host):\(port)")
     }
     /// Where the phone is paired, for texts (the network's host).
-    var label: String { mesh.map { "\($0.controlHost) (Dreamshift network)" } ?? "\(host):\(port)" }
+    var label: String { mesh.map { "\($0.controlHost) (\(tr("Dreamshift network")))" } ?? "\(host):\(port)" }
     /// The demo ("Try the demo"): `DemoURLProtocol` answers every call from Demo.swift, nothing leaves the phone.
     var isDemo: Bool { host == Demo.host }
     /// A pairing of an older build that went straight to host:port (over Tailscale, which Dreamshift no longer uses):
@@ -1628,6 +1652,11 @@ struct API {
                 } else {
                     if mesh != nil { MeshNet.answered() }
                     if http.value(forHTTPHeaderField: "X-Taskdesk-Idempotent") == "1" { SendKeys.serverDedups = true }
+                    // An update installs or the service stops in a moment (server/serverupdate.ts restartHeader): while
+                    // it is away the offline note says so calmly (RestartNotice), also when the push stream is down.
+                    if let restart = http.value(forHTTPHeaderField: "X-Dreamshift-Restart"), restart == "update" || restart == "restart" {
+                        await MainActor.run { RestartNotice.note(update: restart == "update") }
+                    }
                     if !read { SendKeys.answered(method, first.url?.path ?? "", first.httpBody) }
                     return (data, http)
                 }
@@ -1994,6 +2023,12 @@ struct API {
     /// Remove a connector from the server (its level and sealed sign-in go with it).
     func kitRemove(_ name: String) async throws {
         _ = try await send("/api/connectors/remove", method: "POST", body: ["name": name], timeout: 60)
+    }
+    /// Give a connector its account name, the same for every connector: linear → linear-work, "" back to linear
+    /// (POST /api/connectors/rename). Its sign-in, keys and level stay. Returns the new name.
+    func kitRename(_ name: String, account: String) async throws -> String {
+        struct R: Decodable { var name: String }
+        return try JSONDecoder().decode(R.self, from: await send("/api/connectors/rename", method: "POST", body: ["name": name, "account": account], timeout: 60)).name
     }
     /// One page of the connector catalog (docs/connectors-catalog.md): `query` from `CatalogRules.query`
     /// (GET /api/connectors/catalog?q=&source=&kind=&category=&cursor=).
@@ -2362,6 +2397,14 @@ struct API {
 
     func action(_ id: String, _ name: String, body: [String: Any] = [:]) async throws {
         _ = try await send("/api/tasks/\(id)/\(name)", method: "POST", body: body)
+    }
+
+    /// A file path tapped in the chat (ChatPath, web/chatpath.ts): the server checks it and serves it in the local
+    /// browser (server/openpath.ts), and keeps it in the chat's pages; throws when it cannot (404: not found there).
+    func openPath(_ id: String, path: String) async throws -> TaskPreview {
+        struct Reply: Decodable { var page: TaskPreview }
+        let tid = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        return try JSONDecoder().decode(Reply.self, from: await send("/api/tasks/\(tid)/open-path", method: "POST", body: ["path": path], timeout: 30)).page
     }
 
     struct StackSnapshot: Decodable, Equatable {

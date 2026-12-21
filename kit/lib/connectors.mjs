@@ -7,7 +7,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { resolve } from './catalog.mjs'
-import { allManifests, builtinManifests, connectorFrom, isManifestRef, loadManifestRef, manifestOf } from './manifest.mjs'
+import { FOREIGN_KEY_PREFIX, allManifests, builtinManifests, connectorFrom, isManifestRef, loadManifestRef, madeFrom, manifestOf, up } from './manifest.mjs'
 import { providerOf } from './providers/index.mjs'
 import { ms365Paths } from './providers/microsoft.mjs'
 import { LOGIN_TEXT, loginMethod } from './probe.mjs'
@@ -57,7 +57,14 @@ const SERVER_FILE = path.join(CONFIG_DIR, 'server.json')
 export const serverMode = () => readJson(SERVER_FILE, null)?.url ?? null
 export const setServerMode = url => (url ? writeJson(SERVER_FILE, { url, at: new Date().toISOString() }) : fs.rmSync(SERVER_FILE, { force: true }))
 
-const installHint = t => (process.platform === 'darwin' ? `brew install ${t === 'uvx' ? 'uv' : 'node'}` : t === 'uvx' ? 'uv: astral.sh/uv' : 'Node.js 20+')
+/** How to get a program a connector needs, after its name in "waits for …" (#5760: a missing cua-driver said
+ *  "Node.js 20+"). Node and uv by their installers; Cua Driver comes with computer use; anything else by its name. Pure. */
+export function installHint(t, platform = process.platform) {
+  if (t === 'npx' || t === 'node' || t === 'npm') return platform === 'darwin' ? 'brew install node' : 'Node.js 20+'
+  if (t === 'uvx' || t === 'uv') return platform === 'darwin' ? 'brew install uv' : 'uv: astral.sh/uv'
+  if (t === 'cua-driver') return 'turn on computer use: Settings › Your computer'
+  return `not found: install ${t}`
+}
 /** A connector that drives this machine itself (its Chrome, its apps; manifest `thisMachine`): it never moves to a gateway. */
 export const thisMachine = c => Boolean(c && (c.thisMachine ?? manifestOf(c)?.thisMachine ?? false))
 const viaGateway = c => Boolean(serverMode()) && !thisMachine(c)
@@ -157,6 +164,13 @@ function ensureSecrets(c, help = {}) {
 }
 
 /** What the kit calls a remote server's sign-in (probe.mjs loginMethod) as a manifest's auth.kind. */
+/** c and help with every key `${<from>…}` named `${<to>…}` instead (only foreign keys start with FOREIGN_KEY_PREFIX). */
+function renameKeys(c, help, from, to) {
+  const swap = n => (n.startsWith(from) ? `${to}${n.slice(from.length)}` : n)
+  const next = JSON.parse(JSON.stringify(c).replace(/\$\{([A-Za-z0-9_]+)\}/g, (all, n) => `\${${swap(n)}}`))
+  return { c: next, help: Object.fromEntries(Object.entries(help ?? {}).map(([n, v]) => [swap(n), v])) }
+}
+
 const KIND_OF_LOGIN = { login: 'oauth', 'own-app': 'oauth-app', cimd: 'cimd', open: 'none', unknown: 'oauth' }
 const bareUrl = u => (u ?? '').replace(/\/+$/, '')
 
@@ -183,6 +197,9 @@ export async function addConnector(input, { name: wanted, account, email, client
   let note
   let m = null
   let missingVars = []
+  // The service this add is an account of (madeFrom: the same recipe, registry entry or address) and its title.
+  let sameService = () => false
+  let title = input
   // A .json address that answers no manifest is an MCP server's address after all.
   if (isManifestRef(input)) m = await loadManifestRef(input)
   if (!m && /^https?:\/\//.test(input)) {
@@ -191,6 +208,8 @@ export async function addConnector(input, { name: wanted, account, email, client
     if (!m) {
       name = named(slug(new URL(input).hostname.replace(/^(mcp|api)\./, '').split('.')[0]))
       c = { source: 'url', type: 'http', url: input }
+      sameService = o => !!o.url && !o.recipe && bareUrl(o.url) === bareUrl(input)
+      title = new URL(input).hostname
     }
   } else if (!m) {
     m = await resolve(input)
@@ -208,6 +227,8 @@ export async function addConnector(input, { name: wanted, account, email, client
     missingVars = built.missingVars
     note = m.note
     name = named(m.id)
+    sameService = o => madeFrom(m, o)
+    title = m.title ?? m.id
     // A name nobody typed never takes the place of another service's connector: a registry server named like a
     // built-in (search lists it by its registry name, io.github.alice/slack-mcp → slack) gets the next free name.
     if (!wanted && !label) {
@@ -215,8 +236,20 @@ export async function addConnector(input, { name: wanted, account, email, client
       const same = o => (!!c.recipe && o.recipe === c.recipe) || (!!c.manifest && o.source === 'team' && o.manifest === c.manifest) || (!!m.registryName && o.registryName === m.registryName) || (!!m.server.url && !!o.url && bareUrl(o.url) === bareUrl(c.url))
       for (let n = 2; saved[name] && !same(saved[name]); n++) name = `${m.id}-${n}`
     }
+    // A registry entry's keys carry the connector's own name (a second "Weather" saved as weather-2 reads
+    // MCP_WEATHER_2_TOKEN, not MCP_WEATHER_TOKEN): two servers whose titles give the same id never share a key name,
+    // and the second asks for its own. A label replaces the connector of that name, so its keys stay as connectorFrom
+    // names them.
+    if (!label && name !== m.id) ({ c, help } = renameKeys(c, help, `${FOREIGN_KEY_PREFIX}${up(m.id)}_`, `${FOREIGN_KEY_PREFIX}${up(name)}_`))
     provider?.planAdd?.(c, { name })
   } else if (Object.keys(vars).length) throw new Error('--var: only for a connector from the catalog (a server.json)')
+  // One service, several accounts, the same rule for every connector: a service connected already under other names
+  // takes another account only with a name of its own (--account), never by taking the plain name the first one left.
+  // The connector of exactly this name is the same account added again (its sign-in or key replaced), as before.
+  // --plan says it instead (`accounts`: every connector of the service), so Dreamshift asks for the name in its form.
+  const saved = loadConnectors()
+  const accounts = Object.keys(saved).filter(n => sameService(saved[n]))
+  if (!plan && !wanted && !label && accounts.length && !saved[name]) throw new Error(`${title} is connected already as ${accounts.join(', ')}. Add another account with --account <short name>, like --account work.`)
   // A remote server whose sign-in the entry only guesses (the registry, a team entry, a pasted address): read it from
   // its metadata. Our setups say theirs.
   const guessed = !m || (m.source !== 'dreamshift' && m.auth.kind === 'oauth')
@@ -224,7 +257,7 @@ export async function addConnector(input, { name: wanted, account, email, client
   if (plan) {
     const keys = secretsOf(c)
     const login = guessed && c.type !== 'stdio' && !keys.length && !missingVars.length ? await loginMethod(c.url) : null
-    return { name, kind: kindOf(login) ?? 'oauth', keys, vars: (m?.vars ?? []).map(v => v.name), missing: { keys: keys.filter(k => !hasSecret(k)), vars: missingVars } }
+    return { name, kind: kindOf(login) ?? 'oauth', keys, vars: (m?.vars ?? []).map(v => v.name), accounts, missing: { keys: keys.filter(k => !hasSecret(k)), vars: missingVars } }
   }
   if (missingVars.length) throw new Error(`${name} needs ${missingVars.map(v => `--var ${v}=<value>`).join(' ')}${m.vars?.some(v => v.help) ? ` (${m.vars.filter(v => missingVars.includes(v.name) && v.help).map(v => `${v.name}: ${v.help}`).join('; ')})` : ''}`)
   // Recipes and URLs: what login the server asks for, so the hint below is the right one.
@@ -291,20 +324,39 @@ function renameGatewayLogin(from, to) {
   return Boolean(login)
 }
 
+/** The service part of a connector's name: its recipe, else the name without its account (linear-acme → linear). */
+export function serviceOf(name, c) {
+  if (c?.recipe) return c.recipe
+  return c?.account && name.endsWith(`-${c.account}`) ? name.slice(0, -(c.account.length + 1)) : name
+}
+
+/** `taskdesk rename <name> --account <short name>`: the name another account of its service gets (linear → linear-acme);
+ *  an empty one gives back the plain service name. */
+export function accountRename(from, account) {
+  const c = loadConnectors()[from]
+  if (!c) throw new Error(`No connector ${from}. See: taskdesk list`)
+  const label = account ? slug(account) : ''
+  if (account && !label) throw new Error(`--account ${account}: use a name with a Latin letter or digit (it becomes part of the connector's name, e.g. --account work)`)
+  const base = serviceOf(from, c)
+  return label ? `${base}-${label}` : base
+}
+
 /**
  * Renames a connector (e.g. notion → notion-acme) without losing its login: the new name is
  * registered first, the OAuth login is carried over (it is keyed by name and URL), then the old
- * name goes. Keys stay where they are.
+ * name goes. Keys stay where they are: a key keeps its name, its level and its vault, so the
+ * connector keeps working exactly as before; only its name and account change.
  */
 export function renameConnector(from, to) {
   const all = loadConnectors()
   const c = all[from]
   if (!c) throw new Error(`No connector ${from}. See: taskdesk list`)
+  if (from === to) return { registered: !blockers(c).length, login: false }
   if (all[to]) throw new Error(`${to} exists already.`)
   if (!NAME_RULE.test(to)) throw new Error('Use lower-case letters, digits and dashes.')
   const logins = savedLogins(from)
   const moved = Object.fromEntries(Object.entries(logins).map(([k, v]) => [`${to}|${k.split('|')[1]}`, v]))
-  const base = c.recipe ?? from
+  const base = serviceOf(from, c)
   all[to] = { ...c, ...(c.env ? { env: { ...c.env } } : {}) }
   // A Microsoft 365 connector keeps its cache in ms365/<name>/; rename moves it so reusing the old name never collides.
   if (c.recipe === 'ms365' && c.env) {
@@ -326,7 +378,9 @@ export function renameConnector(from, to) {
   // A sealed sign-in stays sealed: Dreamshift keeps it under the connector's name and moves it to the new one on its
   // next read (server/connseal.ts sealWaiting), found by the names the connector had (`was`, newest last).
   if (c.sealed) all[to].was = [...(c.was ?? []).filter(n => n !== to), from].slice(-5)
-  if (!c.account && to.startsWith(`${base}-`)) all[to].account = to.slice(base.length + 1)
+  // The account follows the name: linear → linear-acme is the account "acme", linear-acme → linear has none.
+  if (to.startsWith(`${base}-`)) all[to].account = to.slice(base.length + 1)
+  else delete all[to].account
   delete all[from]
   save(all)
   const gatewayLogin = renameGatewayLogin(from, to)

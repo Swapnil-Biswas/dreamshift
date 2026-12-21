@@ -67,6 +67,10 @@ struct TaskChat: View {
     @State private var previewOpenedAt: Double?
     /// A tapped link that is a file on the server and none of the task's previews: a short note says so.
     @State private var serverFileNote = false
+    /// The agent's Settings page for this chat (`ui` open_local_browser "#/settings/…"), over the chat (SettingsAsk.swift).
+    @State private var settingsAskPage: SettingsAskPage?
+    /// A file path tapped in the chat that the server could not find or show (ChatPath, server/openpath.ts).
+    @State private var pathNotFound = false
     /// Two pages on screen (TaskListView): the browser opens on the right page, this chat moves to the left one.
     @Environment(\.browserBeside) private var browserBeside
     /// The reply box's text lives in a class the chat does not observe; only the reply box does (DraftObserving). As
@@ -162,7 +166,7 @@ struct TaskChat: View {
     /// A Bot's page (BotSheet.swift): a tap on its stat tiles.
     @State private var showBot = false
     /// The setup session's chat: the checklist's open items (nil for every other chat), and its sheet.
-    @State private var setupOpen: Int?
+    @State private var setupOpen: SetupProgress?
     @State private var showSetup = false
     @State private var deleting: TaskItem?
     @State private var rewindTarget: ChatRewindTarget?
@@ -298,10 +302,29 @@ struct TaskChat: View {
     /// A share link, a task's files elsewhere or (on the Dreamshift network) a page of the server open in the app's
     /// preview (NetLinks, `LinkOpening.handle` → `NetOpen`), never in a browser.
     private func openLink(_ url: URL) -> OpenURLAction.Result {
+        // A file path in the chat's inline code (Markdown's ChatPath link): the server opens it in the local browser.
+        if let path = ChatPath.path(of: url) { openChatPath(path); return .handled }
         switch PreviewTap.of(url.absoluteString, previews: task?.effectiveLocalBrowserPages ?? []) {
         case let .open(p): openPreview(p.url); return .handled
         case .serverFile where NetOpen.kind(url.absoluteString) == .web: serverFileNote = true; return .handled
         case .serverFile, .other: return LinkOpening.handle(url)
+        }
+    }
+
+    /// POST /api/tasks/<id>/open-path: the file shows in the local browser like a page the agent opened (beside the
+    /// chat or full screen); when the server cannot find or show it, an alert says so.
+    private func openChatPath(_ path: String) {
+        guard let api = store.api else { pathNotFound = true; return }
+        let id = taskId
+        Task {
+            do {
+                let page = try await api.openPath(id, path: path)
+                _ = await store.refresh(full: false)
+                markPreviewSeen(page.at)
+                if let previewBeside { previewBeside(page.url) } else { previewStart = page.url; showPreviews = true }
+            } catch {
+                pathNotFound = true
+            }
         }
     }
 
@@ -486,14 +509,23 @@ struct TaskChat: View {
         // desktop app opens its pane; on one page the "Open preview" row at the bottom offers it until it is opened
         // (PreviewSeen, #1413).
         .onChange(of: taskId, initial: true) { _, id in previewOpenedAt = PreviewSeen.seen(id) }
-        .onChange(of: task?.effectiveLocalBrowserPages.first?.at, initial: true) { _, at in
+        // The agent's newest page only: a file the person opened from a path in the chat is no news (`byPerson`).
+        .onChange(of: PreviewSeen.newest(task?.effectiveLocalBrowserPages ?? [])?.at, initial: true) { _, at in
             guard let t = task else { return }
             let newest = at ?? 0
             guard let seen = seenPreviewAt else { seenPreviewAt = newest; return }
-            guard newest > seen, let p = t.effectiveLocalBrowserPages.first else { return }
+            guard newest > seen, let p = PreviewSeen.newest(t.effectiveLocalBrowserPages) else { return }
             seenPreviewAt = newest
             if let previewBeside { markPreviewSeen(p.at); previewBeside(p.url) }
         }
+        // The agent's Settings page for this chat: over the chat once, when the chat is open (an ask of another chat
+        // waits on its task until the person opens that one; the desktop app and the web open it beside the chat).
+        .onChange(of: SettingsAskKey(task: taskId, ask: task?.settingsAsk, me: store.me?.person), initial: true) { _, k in
+            guard SettingsAsk.opens(k.ask, me: k.me, seen: SettingsAsk.seen(k.task), since: SettingsAsk.since), let ask = k.ask else { return }
+            SettingsAsk.mark(k.task, at: ask.at)
+            settingsAskPage = SettingsAskPage(page: SettingsAsk.page(ask.url), at: ask.at)
+        }
+        .sheet(item: $settingsAskPage) { p in SettingsAskSheet(page: p.page).environmentObject(store) }
         .fullScreenCover(isPresented: $showPreviews) { PreviewsSheet(previews: task?.effectiveLocalBrowserPages ?? [], api: store.api, taskId: taskId, start: previewStart) }
         .fullScreenCover(item: $mediaPresentation) { m in MediaViewer(paths: m.paths, index: m.index) }
         // Links in the chat and on the cards: a path on the server opens its preview or says why it cannot (#1413).
@@ -501,6 +533,9 @@ struct TaskChat: View {
         .environment(\.openURL, model.openURL { openLink($0) })
         .environment(\.openChatMedia) { paths, idx in mediaPresentation = ChatMediaPresentation(paths: paths, index: idx) }
         .alert(tr("This file is on the server; ask the agent to open it in the local browser."), isPresented: $serverFileNote) {
+            Button(tr("OK"), role: .cancel) {}
+        }
+        .alert(tr("File not found on this server"), isPresented: $pathNotFound) {
             Button(tr("OK"), role: .cancel) {}
         }
         .fullScreenCover(isPresented: $showBrowser) { if let api = store.api { LiveBrowserView(api: api, url: nil, taskId: taskId) } }
@@ -789,9 +824,16 @@ struct TaskChat: View {
                 }
             }
             // The setup session (docs/phone-setup.md): its checklist as a sheet.
-            if let n = setupOpen {
+            // A ring and "3/13", like the web's top bar button; the label says how many are open.
+            if let p = setupOpen {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { showSetup = true } label: { Text(n > 0 ? tr("Setup · {n} open", ["n": n]) : tr("Setup")) }
+                    Button { showSetup = true } label: {
+                        HStack(spacing: 6) {
+                            SetupRing(done: p.done, total: p.total)
+                            Text("\(p.done)/\(p.total)").monospacedDigit()
+                        }
+                    }
+                    .accessibilityLabel(p.open > 0 ? tr("Setup · {n} open", ["n": p.open]) : tr("Setup"))
                 }
             }
             // The ⋯ menu is the system's own overflow (secondaryAction), not a Menu of ours: where the bar has no room
@@ -1211,7 +1253,7 @@ struct TaskChat: View {
             }.environmentObject(store)
         }
         .sheet(isPresented: $showBot) { BotSheet(taskId: taskId).environmentObject(store) }
-        .sheet(isPresented: $showSetup, onDismiss: { Task { setupOpen = await SetupChecklist.openCount(store.api, taskId: taskId) } }) {
+        .sheet(isPresented: $showSetup, onDismiss: { Task { setupOpen = await SetupChecklist.progress(store.api, taskId: taskId) } }) {
             if let api = store.api { SetupChecklistSheet(api: api) }
         }
         .sheet(isPresented: $showLinearSheet) { LinearIssuesSheet(issues: linearIssues) }
@@ -1225,7 +1267,7 @@ struct TaskChat: View {
         }
         .task(id: taskId) {
             linearIssues = []
-            setupOpen = await SetupChecklist.openCount(store.api, taskId: taskId)
+            setupOpen = await SetupChecklist.progress(store.api, taskId: taskId)
         }
         .task(id: "\(taskId):\(events.count)") {
             guard let api = store.api else { return }
@@ -2707,7 +2749,7 @@ struct TaskChat: View {
         let id = taskId
         let s = store
         if let side = task, side.sideOf != nil { archiveSide(side); return }
-        let note = task?.isWorkflow == true ? tr("Back in Scheduled") : tr("Archived")
+        let note = task?.isStandingBot == true ? tr("Back in Bots") : task?.isWorkflow == true ? tr("Back in Scheduled") : tr("Archived")
         Haptics.decide()
         Task { await s.run(id, "archive") }
         if next != nil {

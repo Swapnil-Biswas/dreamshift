@@ -220,7 +220,7 @@ struct DockAskCard: View {
                 Markdown(text: c, card: true).font(.subheadline).foregroundStyle(Palette.inkMuted)
             }
             if !fields.isEmpty, answer != nil {
-                CardForm(fields: fields, values: fieldValues, at: target == key ? targetField : nil, hasOptions: !options.isEmpty,
+                CardForm(fields: fields, values: $fieldValues, at: target == key ? targetField : nil, hasOptions: !options.isEmpty,
                          point: { i in point(i, focus: false) }, send: { sendFields(fieldValues) },
                          cardId: event.id, typing: typing, micShown: micShown, api: api,
                          edit: { i, text in setField(i, text) }, dictated: { i, said in appendDictated(i, said) })
@@ -397,7 +397,9 @@ struct DockAskCard: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
-            if multi && !picked.isEmpty {
+            // A multi card's Send is there from the start (greyed out until a tick): the first tick never adds a row and
+            // moves the options, so a quick second tap lands on the option it was meant for, not on "Send 1".
+            if multi {
                 Button {
                     let p = picked
                     picked = []
@@ -405,9 +407,10 @@ struct DockAskCard: View {
                     let replies = p.compactMap { opts[safe: $0] }.filter { !$0.isRemind }.map { $0.reply ?? $0.label }
                     choose(Picks.combine(replies)) { pickMany(p, takeNote()) }
                 } label: {
-                    CapsuleLabel(note ? tr("Send {n} + note", ["n": picked.count]) : tr("Send {n}", ["n": picked.count]), primary: true, icon: "paperplane.fill")
+                    CardFootLabel(picked.isEmpty ? tr("Send") : note ? tr("Send {n} + note", ["n": picked.count]) : tr("Send {n}", ["n": picked.count]), icon: "paperplane.fill")
                 }
-                .buttonStyle(PressableStyle())
+                .cardFoot(primary: !picked.isEmpty)
+                .disabled(picked.isEmpty)
             }
         }
     }
@@ -535,10 +538,9 @@ struct DockAskCard: View {
                         do { ran[i] = try await run(i) } catch { ran[i] = error.localizedDescription }
                     }
                 } label: {
-                    CapsuleLabel(tr("Run on computer"), primary: true, small: true)
-                        .fixedSize()
+                    Text(tr("Run on computer")).lineLimit(1).fixedSize()
                 }
-                .buttonStyle(PressableStyle())
+                .cardFoot(primary: true, small: true)
                 .disabled(ran[i] != nil)
                 .accessibilityIdentifier("card-cmd-run-\(i)")
             }
@@ -546,26 +548,23 @@ struct DockAskCard: View {
         .padding(.horizontal, 12).padding(.vertical, 8)
     }
 
-    /// Centred under the list: Question or instructions (Write your answer on a card that wants text) and Skip.
+    /// Under the list: Question or instructions (Write your answer on a card that wants text) and Skip, side by side
+    /// in the card foot grid (CardFootGrid).
     private var foot: some View {
         let answerOnly = wantsText && (event.fields ?? []).isEmpty
-        return HStack(spacing: 8) {
+        return CardFootGrid {
             if answer != nil {
-                Button(answerOnly ? tr("Write your answer") : tr("Question or instructions")) { instructions() }
-                    .buttonStyle(.bordered)
+                Button { instructions() } label: { CardFootLabel(answerOnly ? tr("Write your answer") : tr("Question or instructions")) }
+                    .cardFoot()
                     .accessibilityAddTraits(target == key ? .isSelected : [])
                     .accessibilityHint(answerOnly ? tr("Type your answer in the reply box") : tr("Type it in the reply box; an option or Skip takes it along"))
             }
             if !offer, let skip {
-                Button(tr("Skip")) { skip(takeNote()) }
-                    .buttonStyle(.bordered)
+                Button { skip(takeNote()) } label: { CardFootLabel(tr("Skip")) }
+                    .cardFoot()
                     .accessibilityHint(tr("Go on without an answer"))
             }
         }
-        .font(.subheadline.weight(.semibold))
-        .frame(maxWidth: .infinity)
-        .padding(.top, 10)
-        .overlay(alignment: .top) { CardRowLine() }
     }
 }
 
@@ -639,14 +638,14 @@ struct DockDoneCard: View {
                 }
             }
             if !steps.isEmpty { rows }
+            BellChips(items: remindMain ? Array(reminds.dropFirst()) : reminds, tap: remind)
+            LinkChips(links: CardParts.extraLinks(event.plainLinks, in: [event.summary]))
             foot
             if canArchive && openTodos > 0 {
                 Text(tr("Open to-dos stay in Your to-dos.")).font(.caption).foregroundStyle(Palette.inkFaint)
                     .multilineTextAlignment(.center).frame(maxWidth: .infinity)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            BellChips(items: remindMain ? Array(reminds.dropFirst()) : reminds, tap: remind)
-            LinkChips(links: CardParts.extraLinks(event.plainLinks, in: [event.summary]))
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
         .raisedCard()
@@ -705,43 +704,35 @@ struct DockDoneCard: View {
         QuestionThread(qa: event.qa, option: i)
     }
 
-    /// Centred under the steps, a line above: Start, the first reminder (only reminders), Archive, Question or
-    /// instructions. They wrap under each other where the card is narrow.
+    /// Under the steps, a line above, in the card foot grid (CardFootGrid): Start, the first reminder (only reminders),
+    /// Archive, Question or instructions. The first is the card's one prominent button.
     private var foot: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) { footButtons }
-            VStack(spacing: 8) { footButtons }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 10)
-        .overlay(alignment: .top) { CardRowLine() }
-    }
-
-    @ViewBuilder private var footButtons: some View {
-        if !steps.isEmpty {
-            Button { start() } label: { CapsuleLabel(startLabel, primary: true, icon: "play.fill") }
-                .buttonStyle(PressableStyle())
-                .accessibilityHint(picked.isEmpty ? tr("Starts the first, recommended step") : tr("Starts the ticked steps"))
-                .accessibilityIdentifier("done-start")
-        }
-        if remindMain, let first = reminds.first {
-            Button { remind?(first.id) } label: {
-                CapsuleLabel(RemindTime.when(first.at, atMs: first.atMs).map { tr("Remind me {when}", ["when": RemindTime.text($0)]) } ?? first.label, primary: true, icon: "bell", wraps: true)
+        CardFootGrid {
+            if !steps.isEmpty {
+                Button { start() } label: { CardFootLabel(startLabel, icon: "play.fill") }
+                    .cardFoot(primary: true)
+                    .accessibilityHint(picked.isEmpty ? tr("Starts the first, recommended step") : tr("Starts the ticked steps"))
+                    .accessibilityIdentifier("done-start")
             }
-            .buttonStyle(PressableStyle())
-            .disabled(remind == nil)
-            .accessibilityLabel(tr("{label}, remind {when}", ["label": first.label, "when": RemindTime.tag(first.at, atMs: first.atMs)]))
+            if remindMain, let first = reminds.first {
+                Button { remind?(first.id) } label: {
+                    CardFootLabel(RemindTime.when(first.at, atMs: first.atMs).map { tr("Remind me {when}", ["when": RemindTime.text($0)]) } ?? first.label, icon: "bell")
+                }
+                .cardFoot(primary: true)
+                .disabled(remind == nil)
+                .accessibilityLabel(tr("{label}, remind {when}", ["label": first.label, "when": RemindTime.tag(first.at, atMs: first.atMs)]))
+            }
+            if canArchive {
+                Button(action: archive) { CardFootLabel(ArchiveWord.shown(archiveLabel), icon: "archivebox") }
+                    .cardFoot(primary: archiveMain)
+                    .accessibilityIdentifier("done-archive")
+            }
+            Button { instructions() } label: { CardFootLabel(tr("Question or instructions")) }
+                .cardFoot()
+                .accessibilityAddTraits(target == key ? .isSelected : [])
+                .accessibilityHint(tr("Type it in the reply box; ticked steps take it along as their note"))
+                .accessibilityIdentifier("done-instructions")
         }
-        if canArchive {
-            Button(action: archive) { CapsuleLabel(ArchiveWord.shown(archiveLabel), primary: archiveMain, icon: "archivebox") }
-                .buttonStyle(PressableStyle())
-                .accessibilityIdentifier("done-archive")
-        }
-        Button { instructions() } label: { CapsuleLabel(tr("Question or instructions")) }
-            .buttonStyle(PressableStyle())
-            .accessibilityAddTraits(target == key ? .isSelected : [])
-            .accessibilityHint(tr("Type it in the reply box; ticked steps take it along as their note"))
-            .accessibilityIdentifier("done-instructions")
     }
 
     /// Start (⌘↵): the ticked steps together, else the first (recommended) one.
@@ -1274,6 +1265,10 @@ enum CardFold {
         if !(card.closed ?? "").isEmpty { return base.with(key: "No longer needed") }
         if card.approval?.done != nil { return base.with(key: "Approved") }
         if card.byOrchestrator == true { return base.with(key: "Answered by Dreamshift") }
+        // Its watch saw the step work and answered it (server/cardwatch.ts, #5735).
+        if card.watch?.done != nil { return base.with(key: "Done by itself") }
+        // A proposal keeps the option the person picked (#5734).
+        if card.proposal != nil, let c = card.chosen, let label = card.options?[safe: c]?.label, !label.isEmpty { return base.with(answer: label) }
         guard let answer else { return base }
         let opts = card.options ?? []
         let labels = answer.picked.compactMap { opts[safe: $0]?.label }.filter { !$0.isEmpty }
@@ -1311,6 +1306,7 @@ struct FoldLine: Equatable, Decodable {
         case "No longer needed": return tr("No longer needed")
         case "Approved": return tr("Approved")
         case "Answered by Dreamshift": return tr("Answered by Dreamshift")
+        case "Done by itself": return tr("Done by itself")
         case "1 to-do open": return tr("1 to-do open")
         case "{n} to-dos open": return tr("{n} to-dos open", ["n": n ?? 0])
         default: return answerKey ?? ""
@@ -1465,7 +1461,10 @@ enum DockRules {
 /// without options gets Send under the fields. The message says "label: value" per line (CardParts.fieldsReply).
 struct CardForm: View {
     let fields: [CardFieldItem]
-    let values: [String]
+    /// The card's values (DockAskCard's state), read through the binding: a field's text binding must read what it just
+    /// wrote. A copy handed down at the last build was older than the text field after quick keys, and SwiftUI put that
+    /// older text back into the field before the card built again ("ACME-71" became "ACME-"). Written only through `edit`.
+    @Binding var values: [String]
     /// The field the reply box writes now, nil when it points elsewhere.
     let at: Int?
     let hasOptions: Bool
@@ -1527,7 +1526,11 @@ struct CardForm: View {
         let v = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let on = at == i
         let long = f.kind == "long"
-        let valueFont: Font = f.kind == "code" && !v.isEmpty ? .subheadline.weight(.semibold).monospaced() : .subheadline.weight(v.isEmpty ? .regular : .semibold)
+        // The font never changes while the field has the keyboard: a new font on a focused field makes SwiftUI set the
+        // field's text again, and keys typed in that moment were lost ("ACME-71" became "AE-71" when the first key
+        // turned the weight bold). A filled field turns bold once the keyboard leaves it; a code field is always monospaced.
+        let bold = !v.isEmpty && focusedField != i
+        let valueFont: Font = f.kind == "code" ? .subheadline.weight(bold ? .semibold : .regular).monospaced() : .subheadline.weight(bold ? .semibold : .regular)
         let hint = f.placeholder?.isEmpty == false ? f.placeholder! : tr("Field {n} of {of}", ["n": i + 1, "of": fields.count])
         let text = Binding<String>(get: { values[safe: i] ?? "" }, set: { edit(i, $0) })
         return HStack(alignment: .center, spacing: 8) {
