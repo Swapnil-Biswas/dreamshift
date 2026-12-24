@@ -202,7 +202,10 @@ test('connect: a missing key answers 400 with the plan, nothing stored; then the
   assert.equal((await call('bob', 'POST', '/api/connectors/connect', { id: 'linear', keys: { TASKDESK_KIT_GATEWAY_TOKEN: 'v' } })).status, 400);
 
   const value = 'lin_api_SUPERSECRET_9';
-  const ok = await call('bob', 'POST', '/api/connectors/connect', { id: 'linear', keys: { LINEAR_API_KEY: value } });
+  const empty = await call('bob', 'POST', '/api/connectors/connect', { id: 'linear', keys: { LINEAR_API_KEY: ' \t ' } });
+  assert.equal(empty.status, 400);
+  assert.match(String(empty.json.error), /LINEAR_API_KEY is empty/);
+  const ok = await call('bob', 'POST', '/api/connectors/connect', { id: 'linear', keys: { LINEAR_API_KEY: ` \t${value} \r\n` } });
   assert.equal(ok.status, 200, ok.text);
   assert.deepEqual(ok.json, { name: 'linear', next: 'done' });
   assert.equal(state('td-bob').values.LINEAR_API_KEY, value);
@@ -241,7 +244,7 @@ test('connect: an OAuth app needs its client id; the secret goes into the vault,
   assert.equal(miss.status, 400);
   assert.deepEqual(miss.json.missing, { keys: [], vars: [], clientId: true });
   const secret = 'client-SECRET-value-77';
-  const ok = await call('alice', 'POST', '/api/connectors/connect', { id: 'acme-app', clientId: 'cid-123', clientSecret: secret });
+  const ok = await call('alice', 'POST', '/api/connectors/connect', { id: 'acme-app', clientId: 'cid-123', clientSecret: ` \t${secret} \r\n` });
   assert.equal(ok.status, 200, ok.text);
   assert.equal(ok.json.next, 'signin');
   const c = state('td-alice').connectors['acme-app'];
@@ -376,4 +379,13 @@ test('accountKey and serviceKey: a second account\'s own key names, both ways', 
   assert.equal(serviceKey('LINEAR_API_KEY_ACME', 'acme'), 'LINEAR_API_KEY');
   assert.equal(serviceKey('SHARED', 'acme'), 'SHARED');
   assert.equal(serviceKey('_ACME', 'acme'), '_ACME');
+});
+
+test('the connect brief keeps a long failed text whole at 500 characters', async () => {
+  const failed = `${'f'.repeat(499)}\u{1F600}tail`;
+  const r = await call('bob', 'GET', `/api/connectors/prompt?id=com.example/alpha&failed=${encodeURIComponent(failed)}`);
+  assert.equal(r.status, 200);
+  const prompt = String(r.json.prompt);
+  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(prompt), JSON.stringify(prompt.slice(-300)));
+  assert.ok(prompt.includes(`Connecting it right on the Connectors page failed: ${'f'.repeat(499)}\n`), JSON.stringify(prompt.slice(-300)));
 });

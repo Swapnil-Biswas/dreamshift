@@ -58,7 +58,7 @@ function formatUserMessage(ev: Ev<'user'>): string {
   if (quote) chunks.push(formatQuote(quote.excerpt));
   const clean = closeFence(rest.trim());
   if (clean) chunks.push(clean);
-  if (!clean && picks.length) chunks.push(picks.map((p) => p.what).join(', '));
+  if (picks.length) chunks.push(picks.map((p) => p.what).join(', '));
   if (files.length) chunks.push(`Attached: ${files.map((f) => `\`${f}\``).join(', ')}`);
   if (!chunks.length && ev.voice) chunks.push('*(Voice message)*');
   return chunks.join('\n\n');
@@ -89,8 +89,8 @@ function formatAskCard(ev: Ev<'ask'>, answer: CardAnswer | undefined): string[] 
   const parts: string[] = [];
   // A card with several questions lists them all; its answers are in the one message that follows it.
   pagesOf(ev).forEach((page, n) => {
-    if (page.question.trim()) parts.push(page.question.trim());
-    if (n === 0 && ev.context?.trim()) parts.push(ev.context.trim());
+    if (page.question.trim()) parts.push(closeFence(page.question.trim()));
+    if (n === 0 && ev.context?.trim()) parts.push(closeFence(ev.context.trim()));
     const optLines: string[] = [];
     page.options.forEach((o, i) => {
       if (o.kind === 'remind') return;
@@ -175,7 +175,15 @@ export function eventsToMarkdown(
       case 'stack': {
         const lines = ev.cards
           .filter((c) => c.state !== 'withdrawn')
-          .map((c) => `- ${c.question}${c.decision ? ` — **${c.decision.label}**${c.decision.note ? ` (${c.decision.note})` : ''}` : ' — *(open)*'}`);
+          .map((c) => {
+            // One list item per card: its further lines are indented, so a code block in its question or note stays in
+            // it. Behind a closing fence the pick would keep the block open (it is no fence then), so after a question of
+            // several lines the pick goes on a line of its own, and a note of several lines under it as a quote.
+            const note = c.decision?.note;
+            const pick = `${c.question.includes('\n') ? '\n' : ' '}— ${c.decision ? `**${c.decision.label}**` : '*(open)*'}`;
+            const after = !note ? '' : note.includes('\n') ? `\n${formatQuote(note)}` : ` (${note})`;
+            return `- ${c.question}${pick}${after}`.replace(/\n/g, '\n  ');
+          });
         if (lines.length) sections.push({ kind: 'card', heading: ev.title?.trim() || 'Decisions', parts: [lines.join('\n')] }); // i18n-ignore
         break;
       }
